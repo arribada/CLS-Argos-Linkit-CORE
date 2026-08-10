@@ -70,6 +70,9 @@ void GPSService::service_initiate() {
 	m_is_first_schedule = false;
 	m_wakeup_time = service_current_timer();
 	m_is_active = true;
+	// Le reveil GPIO de la Feather est desormais asserte par LoraBridgeService
+	// juste avant l'envoi I2C (et non pendant toute l'acquisition GPS), pour
+	// preserver l'autonomie de la Feather.
 	m_device.power_on(nav_settings);
 }
 

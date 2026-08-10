@@ -22,6 +22,7 @@ void GPIOPins::initialise()
 	set(SAT_RESET);
 	clear(SWS_ENABLE_PIN);
 	clear(AG_ENABLE);
+	clear(LORA_WAKE_PIN);
 }
 
 void GPIOPins::set(uint32_t pin)

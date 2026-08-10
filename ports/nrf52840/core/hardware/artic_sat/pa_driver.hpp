@@ -69,7 +69,8 @@ private:
 
 	void set_vref(uint8_t vref);
 	void set_gain(uint8_t gain);
-	void set_level(uint16_t level);
+	bool set_level(uint16_t level);
+	void set_level_with_fallback(uint16_t level, unsigned int mW);
 
 public:
 	MCP47X6();
@@ -77,5 +78,5 @@ public:
 	void set_output_power(unsigned int mW) override;
 	void calibration_write(const double value, const unsigned int offset) override;
 	void calibration_save(bool force) override;
-	static void shutdown();
+	static bool shutdown();
 };
