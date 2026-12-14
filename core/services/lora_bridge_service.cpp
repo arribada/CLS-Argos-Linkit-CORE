@@ -39,8 +39,8 @@ uint8_t xor_checksum(const uint8_t *data, std::size_t len) {
 int32_t deg_to_e7(double deg) {
 	if (std::isnan(deg) || std::isinf(deg)) return 0;
 	double v = deg * 1.0e7;
-	if (v >  2147483647.0)  return  2147483647;
-	if (v < -2147483648.0)  return -2147483648;
+	if (v >  2147483647.0)  return INT32_MAX;
+	if (v < -2147483648.0)  return INT32_MIN;
 	return static_cast<int32_t>(v >= 0.0 ? v + 0.5 : v - 0.5);
 }
 
@@ -61,6 +61,13 @@ void LoraBridgeService::service_term() {
 		system_scheduler->cancel_task(m_task);
 		m_tx_pending = false;
 	}
+	if (m_waiting_quiet_window) {
+		system_scheduler->cancel_task(m_fallback_task);
+		m_waiting_quiet_window = false;
+	}
+	m_copies_remaining = 0;
+	m_argos_active = false;
+	m_launch_time_ms = 0;
 	lora_wake_deassert();
 	DEBUG_INFO("LoraBridge: stopped");
 }
@@ -78,15 +85,44 @@ void LoraBridgeService::service_initiate() {
 }
 
 void LoraBridgeService::notify_peer_event(ServiceEvent& event) {
+	if (event.event_source == ServiceIdentifier::ARGOS_TX) {
+		if (event.event_type == ServiceEventType::SERVICE_ACTIVE)
+			m_argos_active = true;
+		else if (event.event_type == ServiceEventType::SERVICE_INACTIVE)
+			m_argos_active = false;
+	}
+
 	if (event.event_source == ServiceIdentifier::GNSS_SENSOR &&
 	    event.event_type   == ServiceEventType::SERVICE_LOG_UPDATED) {
-		DEBUG_INFO("LoraBridge: received GNSS_SENSOR/SERVICE_LOG_UPDATED, sending frame");
+		DEBUG_INFO("LoraBridge: received GNSS_SENSOR/SERVICE_LOG_UPDATED, queuing frame");
 		try {
 			const GPSLogEntry& entry = std::get<GPSLogEntry>(event.event_data);
 			start_tx(entry);
 		} catch (const std::bad_variant_access&) {
 			DEBUG_ERROR("LoraBridge: unexpected event_data variant on GNSS_SENSOR/SERVICE_LOG_UPDATED");
 		}
+	} else if (m_waiting_quiet_window &&
+	           event.event_source == ServiceIdentifier::ARGOS_TX &&
+	           event.event_type   == ServiceEventType::SERVICE_INACTIVE) {
+		// Fin d'un burst Argos : fenetre calme de ~55 s devant nous, la TX LoRa
+		// (~6 s a SF12) ne peut plus etre aveuglee par le PA Argos.
+		unsigned int copy = kCopiesPerFrame - m_copies_remaining + 1;
+		DEBUG_INFO("LoraBridge: Argos TX window closed, launching copy %u/%u now",
+		           copy, (unsigned int)kCopiesPerFrame);
+		system_scheduler->cancel_task(m_fallback_task);
+		m_waiting_quiet_window = false;
+		launch_tx();
+	} else if (event.event_source == ServiceIdentifier::ARGOS_TX &&
+	           event.event_type   == ServiceEventType::SERVICE_ACTIVE &&
+	           m_launch_time_ms != 0) {
+		// Diagnostic : un burst Argos qui demarre pendant la fenetre TX LoRa
+		// presumee signifie que la synchronisation n'a pas suffi (burst
+		// rapproche, time-sync, etc.) -> trame LoRa probablement corrompue.
+		uint64_t since_launch = service_current_timer() - m_launch_time_ms;
+		if (since_launch < kLoraTxWindowMs)
+			DEBUG_WARN("LoraBridge: Argos burst started %lu ms after LoRa launch, "
+			           "possible RF collision with LoRa frame",
+			           (unsigned long)since_launch);
 	}
 
 	Service::notify_peer_event(event);
@@ -143,14 +179,65 @@ void LoraBridgeService::start_tx(const GPSLogEntry& gps) {
 	           (unsigned int)f.checksum);
 
 	// Si une TX precedente est encore en cours, l'annuler proprement.
-	if (m_tx_pending)
+	if (m_tx_pending) {
 		system_scheduler->cancel_task(m_task);
+		m_tx_pending = false;
+		lora_wake_deassert();
+	}
+	if (m_waiting_quiet_window)
+		system_scheduler->cancel_task(m_fallback_task);
+	m_waiting_quiet_window = false;
+	m_launch_time_ms = 0;
 
 	std::memcpy(m_frame, &f, kFrameSize);
+	m_copies_remaining = kCopiesPerFrame;
+
+	// Ne pas envoyer tout de suite : chaque copie attend la fin d'un burst Argos
+	// different pour partir dans la fenetre calme qui suit.
+	// Le wake GPIO n'est asserte qu'au lancement (launch_tx) : la Feather
+	// reste en deep sleep pendant l'attente. L'age du fix transmis reste exact
+	// (calcule cote Feather a partir de gpsEpoch).
+	wait_for_quiet_window();
+}
+
+void LoraBridgeService::wait_for_quiet_window() {
+	if (m_copies_remaining == 0)
+		return;
+
+	m_waiting_quiet_window = true;
+	unsigned int copy = kCopiesPerFrame - m_copies_remaining + 1;
+	DEBUG_INFO("LoraBridge: copy %u/%u queued, waiting for end of next Argos burst "
+	           "(timeout %u ms)",
+	           copy, (unsigned int)kCopiesPerFrame, kArgosQuietTimeoutMs);
+	m_fallback_task = system_scheduler->post_task_prio([this]() {
+		unsigned int fallback_copy = kCopiesPerFrame - m_copies_remaining + 1;
+		m_waiting_quiet_window = false;
+		if (m_argos_active) {
+			DEBUG_WARN("LoraBridge: quiet timeout expired during active Argos burst; "
+			           "copy %u/%u remains queued",
+			           fallback_copy, (unsigned int)kCopiesPerFrame);
+			this->wait_for_quiet_window();
+			return;
+		}
+		DEBUG_WARN("LoraBridge: no Argos TX activity within %u ms, "
+		           "sending copy %u/%u anyway",
+		           kArgosQuietTimeoutMs, fallback_copy,
+		           (unsigned int)kCopiesPerFrame);
+		this->launch_tx();
+	}, "LoraBridgeArgosTimeout", Scheduler::DEFAULT_PRIORITY, kArgosQuietTimeoutMs);
+}
+
+// Demarre le dialogue I2C proprement dit (appele en fin de burst Argos, ou par
+// le garde-fou si Argos est silencieux).
+void LoraBridgeService::launch_tx() {
+	if (m_copies_remaining == 0 || m_tx_pending)
+		return;
+
 	m_tx_pending    = true;
 	m_frame_written = false;
 	m_attempt       = 0;
 	m_last_ack      = 0;
+	m_launch_time_ms = service_current_timer();
 
 	// 2.3 : reveil GPIO juste avant l'envoi (et plus pendant toute l'acquisition GPS).
 	lora_wake_assert();
@@ -204,7 +291,7 @@ void LoraBridgeService::tx_read_ack() {
 	    (m_frame[1] == 0 && m_last_ack >= kAckReady)) {
 		DEBUG_INFO("LoraBridge: I2C delivered (ACK=0x%02x, attempt %u)",
 		           (unsigned int)m_last_ack, m_attempt + 1);
-		finish_tx();
+		finish_tx(true);
 		return;
 	}
 
@@ -213,7 +300,7 @@ void LoraBridgeService::tx_read_ack() {
 		DEBUG_ERROR("LoraBridge: I2C delivery failed after %u attempts "
 		            "(Feather asleep? check wake wire J5 EXT1_GPIO3 -> Feather pin 5)",
 		            (unsigned int)kMaxTxAttempts);
-		finish_tx();
+		finish_tx(false);
 		return;
 	}
 
@@ -228,7 +315,24 @@ void LoraBridgeService::tx_read_ack() {
 	                                          kRetryDelayMs);
 }
 
-void LoraBridgeService::finish_tx() {
+void LoraBridgeService::finish_tx(bool delivered) {
+	unsigned int copy = kCopiesPerFrame - m_copies_remaining + 1;
 	m_tx_pending = false;
+	m_launch_time_ms = 0;
 	lora_wake_deassert();
+
+	if (m_copies_remaining > 0)
+		m_copies_remaining--;
+
+	if (m_copies_remaining > 0) {
+		DEBUG_INFO("LoraBridge: copy %u/%u %s, scheduling next copy "
+		           "after next Argos burst",
+		           copy, (unsigned int)kCopiesPerFrame,
+		           delivered ? "delivered" : "failed");
+		wait_for_quiet_window();
+	} else {
+		DEBUG_INFO("LoraBridge: copy %u/%u %s, sequence complete",
+		           copy, (unsigned int)kCopiesPerFrame,
+		           delivered ? "delivered" : "failed");
+	}
 }

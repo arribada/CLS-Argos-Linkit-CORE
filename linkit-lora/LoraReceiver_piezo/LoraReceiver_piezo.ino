@@ -8,7 +8,6 @@
 #include <PeakDetection.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ILI9341.h>
-#include <Servo.h>
 #include <ctype.h>
 #include <string.h>
 #include <stdlib.h>
@@ -17,7 +16,38 @@
 #define TFT_DC   10
 #define BUZZERPIN 11
 
-Servo buzzerServo;
+// Piezo passif : square wave ~50 % via tone(). La plupart des pastilles
+// sont les plus fortes vers 3–4 kHz ; ajuster BUZZER_FREQ_HZ si besoin.
+#define BUZZER_FREQ_HZ   4000
+#define BUZZER_BEEP_MS   250
+
+// Option de maintenance : passer à false pour diagnostiquer le bus SPI sans
+// initialiser ni rafraîchir l'écran.
+#define TFT_ENABLED true
+
+// --- Disposition écran (ILI9341 240x320 portrait) ---
+// Trois zones étiquetées : SIGNAL (RSSI/SNR), LAST GPS FIX (position + âge du
+// fix), LAST MESSAGE (fraîcheur du lien radio + batterie TX). Priorité de
+// lisibilité : coordonnées GPS en taille 3, noir sur bandeau blanc ; le reste
+// en taille 2 ; pas de gris sur fond noir (blanc partout).
+#define Y_TITLE      0     // titre (taille 2)
+#define Y_COUNTERS   18    // "Pkt / Rej" (taille 2)
+#define Y_FREQ       36    // fréquence + config modem (taille 1)
+#define Y_RSSI       48    // RSSI (taille 2)
+#define Y_SNR        66    // SNR (taille 2)
+#define Y_BESTWORST  84    // best/worst (taille 1)
+#define Y_FIX_LABEL  96    // "LAST GPS FIX" (taille 2)
+#define Y_BAND       114   // bandeau blanc des coordonnées
+#define BAND_H       56    // hauteur du bandeau (2 lignes taille 3 + marges)
+#define Y_LAT        117   // latitude (taille 3, noir sur blanc)
+#define Y_LON        143   // longitude (taille 3, noir sur blanc)
+#define Y_FIX_AGE    172   // âge du fix + SV + type (taille 2)
+#define Y_MSG_LABEL  192   // "LAST MESSAGE" + [NEW]/[PING] (taille 2)
+#define Y_MSG_AGE    210   // temps depuis le dernier paquet + batt TX (taille 2)
+#define Y_STATUS     230   // statut (taille 2)
+// Zone symbole de tendance (à droite du bloc RSSI/SNR)
+#define SYM_X        196
+#define SYM_Y        48
 
 PeakDetection peakDetection;
 
@@ -56,11 +86,40 @@ bool rssiHistoryInitialized = false; // Flag pour savoir si l'historique est ini
 uint32_t lastGraphUpdate = 0;
 uint32_t lastLiveRssiDraw = 0;
 
-bool tftRefreshEnabled = true;  // false pendant un bip (SPI TFT libéré)
+bool tftRefreshEnabled = TFT_ENABLED;  // false pendant un bip ou si TFT désactivé
 
 const uint32_t RSSI_CHECK_MS   = 250;  // lecture RSSI LoRa
 const uint32_t LIVE_RSSI_MS    = 250;  // texte "RSSI Live"
 const uint32_t GRAPH_UPDATE_MS = 400;  // graphe barres
+
+// Les mises à jour TFT sont mises en file puis traitées une par une. Cela
+// évite qu'un rafraîchissement complet monopolise le bus SPI pendant la RX.
+bool headerDirty = false;
+bool rssiDirty = false;
+bool gpsDirty = false;
+bool gpsAgeDirty = false;
+bool msgAgeDirty = false;
+bool statusDirty = false;
+bool symbolDirty = false;
+bool liveRssiDirty = false;
+int pendingRssi = -999;
+int pendingSnr = 0;
+int pendingSymbol = 0; // -1: baisse, 0: stable, 1: hausse
+uint8_t rssiDrawPhase = 0;
+char pendingStatus[24] = "";
+uint16_t pendingStatusColor = ILI9341_WHITE;
+
+// Le graphe est dessiné colonne par colonne, avec un instantané cohérent.
+bool graphRequested = false;
+bool graphDrawing = false;
+int graphDrawIndex = 0;
+int graphSnapshot[RSSI_HISTORY_SIZE];
+int graphMinRssi = -120;
+int graphMaxRssi = -20;
+
+// Le bip est également non bloquant : la radio continue d'être interrogée.
+bool buzzerActive = false;
+uint32_t buzzerStopAt = 0;
 
 // --- Diagnostic réception (à retirer une fois la cause confirmée) ---
 // rxGood = paquets reçus avec CRC valide (livrés par rf95.available()).
@@ -105,39 +164,44 @@ void setupLoRaForMaxRange() {
   Serial.println("- CR 4/8");
 }
 
-// Piezo piloté en PWM type Servo — SPI TFT coupé le temps du bip.
+// Piezo passif : tone() sur BUZZERPIN. TFT figé le temps du bip pour ne pas
+// charger le bus SPI pendant que la radio reste prioritaire.
 void buzzerPrepare() {
   digitalWrite(RFM95_CS, HIGH);
   digitalWrite(TFT_CS, HIGH);
-  if (!buzzerServo.attached()) {
-    buzzerServo.attach(BUZZERPIN);
-  }
+  pinMode(BUZZERPIN, OUTPUT);
 }
 
-void buzzerPing() {
-  tftRefreshEnabled = false;
-  buzzerPrepare();
-  buzzerServo.writeMicroseconds(1500);
-  delay(250);
-  buzzerServo.writeMicroseconds(1000);
-  tftRefreshEnabled = true;
+void stopBuzzer() {
+  noTone(BUZZERPIN);
+  digitalWrite(BUZZERPIN, LOW);
+  buzzerActive = false;
+  tftRefreshEnabled = TFT_ENABLED;
 }
 
-void buzzerPeak() {
+void startBuzzer(uint16_t durationMs) {
   tftRefreshEnabled = false;
   buzzerPrepare();
-  buzzerServo.writeMicroseconds(2000);
-  delay(250);
-  buzzerServo.writeMicroseconds(1000);
-  tftRefreshEnabled = true;
+  tone(BUZZERPIN, BUZZER_FREQ_HZ);
+  buzzerStopAt = millis() + durationMs;
+  buzzerActive = true;
+}
+
+void serviceBuzzer() {
+  if (!buzzerActive || (int32_t)(millis() - buzzerStopAt) < 0) return;
+  stopBuzzer();
 }
 
 void playPacketBeep(int peak) {
-  if (peak == 1) {
-    buzzerPeak();
-  } else {
-    buzzerPing();
-  }
+  (void)peak;
+  startBuzzer(BUZZER_BEEP_MS);
+}
+
+void queueStatus(const char* status, uint16_t color) {
+  strncpy(pendingStatus, status, sizeof(pendingStatus) - 1);
+  pendingStatus[sizeof(pendingStatus) - 1] = '\0';
+  pendingStatusColor = color;
+  statusDirty = true;
 }
 
 void setup() {
@@ -145,18 +209,27 @@ void setup() {
   delay(1000);
   Serial.println("=== LoRa Receiver Optimized v2.0 ===");
 
-  buzzerServo.attach(BUZZERPIN);
-  buzzerServo.writeMicroseconds(1000);
+  // Désélectionner fermement les deux périphériques avant toute activité SPI.
+  pinMode(TFT_CS, OUTPUT);
+  digitalWrite(TFT_CS, HIGH);
+  pinMode(RFM95_CS, OUTPUT);
+  digitalWrite(RFM95_CS, HIGH);
 
-  // Initialise l'écran TFT
-  tft.begin();
-  tft.fillScreen(ILI9341_BLACK);
-  tft.setTextColor(ILI9341_WHITE);
-  tft.setTextSize(2);
-  tft.setCursor(0, 0);
-  tft.println("LoRa Receiver v2.0");
-  tft.println("Long Range Mode");
-  tft.println("Searching...");
+  // Piezo passif au silence (pas de square wave).
+  buzzerPrepare();
+  digitalWrite(BUZZERPIN, LOW);
+
+  if (TFT_ENABLED) {
+    // Initialise l'écran TFT
+    tft.begin();
+    tft.fillScreen(ILI9341_BLACK);
+    tft.setTextColor(ILI9341_WHITE);
+    tft.setTextSize(2);
+    tft.setCursor(0, 0);
+    tft.println("LoRa Receiver v2.2");
+    tft.println("Long Range Mode");
+    tft.println("Searching...");
+  }
 
   // Initialise le détecteur de piques
   peakDetection.begin(48, 1, 0.6);
@@ -179,28 +252,44 @@ void setup() {
   
   if (!rf95.init()) {
     Serial.println("Erreur: Échec initialisation LoRa");
-    tft.fillScreen(ILI9341_RED);
-    tft.setCursor(0, 100);
-    tft.setTextColor(ILI9341_WHITE);
-    tft.println("ERREUR LoRa INIT");
+    if (TFT_ENABLED) {
+      tft.fillScreen(ILI9341_RED);
+      tft.setCursor(0, 100);
+      tft.setTextColor(ILI9341_WHITE);
+      tft.println("LoRa INIT ERROR");
+    }
     while (1);
   }
 
   // Configuration optimisée UNIQUE
   setupLoRaForMaxRange();
+
+  // NOTE : ne PAS utiliser SPI.usingInterrupt(pin) ici. Selon la version du
+  // core SAMD, il masque (1 << pin) au lieu de (1 << ligne_EIC) : pin 3 =
+  // PA09 = EXTINT[9], l'appel masquait la ligne 3 -> aucune protection.
+  // La protection anti-contention SPI TFT/radio est faite au niveau NVIC
+  // dans serviceDisplay() et checkRSSIContinuous() (voir ces fonctions).
   
   Serial.println("Récepteur prêt - En attente de signaux...");
   
-  // Écran d'accueil
-  tft.fillScreen(ILI9341_BLACK);
-  displayHeader();
-  displayStatus("RECHERCHE...", ILI9341_YELLOW);
+  if (TFT_ENABLED) {
+    // Écran d'accueil : toutes les zones étiquetées sont dessinées d'emblée
+    // (position et message affichent "---" tant que rien n'est reçu).
+    tft.fillScreen(ILI9341_BLACK);
+    displayHeader();
+    displayGpsInfo();
+    displayMsgAge();
+    displayStatus("SEARCHING...", ILI9341_YELLOW);
+  }
 
   // Bips de démarrage après init TFT + LoRa (même contexte que en réception)
   for (int i = 0; i < 3; i++) {
-    buzzerPing();
+    startBuzzer(BUZZER_BEEP_MS);
+    delay(BUZZER_BEEP_MS);
+    stopBuzzer();
     delay(200);
   }
+  tftRefreshEnabled = TFT_ENABLED;
   
   noSignalTimer = millis();
 }
@@ -213,7 +302,7 @@ void updateLiveRssiDisplay(int rssi) {
   tft.setTextSize(1);
   tft.setCursor(0, y);
   tft.setTextColor(ILI9341_ORANGE, ILI9341_BLACK);
-  tft.print("RSSI Live: ");
+  tft.print("Live RSSI: ");
   tft.print(rssi);
   tft.print(" dBm");
 }
@@ -229,7 +318,11 @@ void checkRSSIContinuous() {
   if (rf95.available()) {
     currentRSSI = (lastLiveRssi > -999) ? lastLiveRssi : rf95.lastRssi();
   } else {
+    // Lecture registre protégée : si l'ISR RxDone (qui utilise aussi le SPI)
+    // tombait au milieu de cette lecture, les deux transferts se corrompraient.
+    NVIC_DisableIRQ(EIC_IRQn);
     uint8_t rssiReg = rf95.spiRead(0x1B);
+    NVIC_EnableIRQ(EIC_IRQn);
     currentRSSI = -164 + rssiReg;
   }
 
@@ -245,7 +338,7 @@ void checkRSSIContinuous() {
       Serial.print("Signal détecté! RSSI: ");
       Serial.print(currentRSSI);
       Serial.println(" dBm (message peut-être incomplet)");
-      buzzerPing(); // avant tout SPI TFT
+      startBuzzer(BUZZER_BEEP_MS);
     }
   } else if (signalDetected) {
     signalDetected = false;
@@ -254,17 +347,19 @@ void checkRSSIContinuous() {
 
   if (currentTime - lastLiveRssiDraw >= LIVE_RSSI_MS) {
     lastLiveRssiDraw = currentTime;
-    updateLiveRssiDisplay(currentRSSI);
+    lastLiveRssi = currentRSSI;
+    liveRssiDirty = true;
   }
 
   if (currentTime - lastGraphUpdate >= GRAPH_UPDATE_MS) {
-    drawRSSIGraph();
+    lastGraphUpdate = currentTime;
+    graphRequested = true;
   }
 }
 
-// Diagnostic : surveille les compteurs CRC de RadioHead (Serial seulement).
-// Affiche dès qu'une erreur CRC survient (paquet vu mais rejeté), et un état
-// périodique toutes les 5 s.
+// Diagnostic : surveille les compteurs CRC de RadioHead (Serial + compteur
+// "Rejets" sur le TFT via headerDirty). Affiche dès qu'une erreur CRC survient
+// (paquet vu mais rejeté), et un état périodique toutes les 5 s.
 void checkRxStats() {
   uint16_t good = rf95.rxGood();
   uint16_t bad  = rf95.rxBad();
@@ -277,6 +372,7 @@ void checkRxStats() {
     Serial.print(" RSSI(pkt)=");
     Serial.println(rf95.lastRssi());
     lastRxBad = bad;
+    headerDirty = true;  // rafraîchir le compteur "Rejets" sur le TFT
   }
   if (good != lastRxGood) {
     Serial.print(">>> CRC OK (paquet livre). rxGood=");
@@ -299,6 +395,7 @@ void checkRxStats() {
 }
 
 void loop() {
+  serviceBuzzer();
 
   // Priorité absolue : réception LoRa avant tout SPI (TFT ou stats)
   if (rf95.available()) { 
@@ -314,7 +411,7 @@ void loop() {
       int rssiValue = rf95.lastRssi();
       int snrValue = rf95.lastSNR();
 
-      // Bip en premier (bloque le TFT le temps du Servo PWM)
+      // Le bip démarre ici, mais sa fin est gérée sans delay().
       {
         double data = (double)rssiValue / 100.0 + 1.5;
         peakDetection.add(data);
@@ -331,21 +428,26 @@ void loop() {
       
       parseGpsMessage((char*)buf);
 
-      displayHeader();
-      displayRSSI(rssiValue, snrValue);
-      displayGpsInfo();
+      pendingRssi = rssiValue;
+      pendingSnr = snrValue;
+      headerDirty = true;
+      rssiDirty = true;
+      rssiDrawPhase = 0;
+      gpsDirty = true;
+      msgAgeDirty = true;
 
       if (firstPacket) {
-        circle();
+        pendingSymbol = 0;
         firstPacket = false;
-        displayStatus("MESSAGE COMPLET", ILI9341_GREEN);
+        queueStatus("MESSAGE RECEIVED", ILI9341_GREEN);
       } else if (rssiValue > lastValue) {
-        up();
+        pendingSymbol = 1;
       } else if (rssiValue < lastValue) {
-        down();
+        pendingSymbol = -1;
       } else {
-        circle();
+        pendingSymbol = 0;
       }
+      symbolDirty = true;
 
       lastLiveRssi = rssiValue;
       lastValue = rssiValue;
@@ -359,7 +461,7 @@ void loop() {
     // Timeout plus raisonnable : 30 secondes au lieu de compter jusqu'à 1M
     if (currentTime - noSignalTimer > 30000) {
       if (!signalDetected) { // Seulement si aucun signal détecté
-        displayStatus("AUCUN SIGNAL", ILI9341_RED);
+        queueStatus("NO SIGNAL", ILI9341_RED);
         Serial.println("Timeout: Aucun signal depuis 30 secondes");
       }
       noSignalTimer = currentTime; // Reset pour éviter spam
@@ -371,13 +473,113 @@ void loop() {
   // Surveillance RSSI / graphe (SPI réduit)
   checkRSSIContinuous();
 
-  // Rafraîchir l'âge du dernier fix une fois par seconde
-  if (haveGpsData && (millis() - lastAgeRefresh >= 1000)) {
+  // Rafraîchir une fois par seconde l'âge du fix et celui du dernier message
+  if (millis() - lastAgeRefresh >= 1000) {
     lastAgeRefresh = millis();
-    displayGpsInfo();
+    if (haveGpsData) gpsAgeDirty = true;
+    msgAgeDirty = true;
   }
 
-  delay(10); // Petite pause pour éviter saturation CPU
+  // Une seule petite tranche TFT par tour, uniquement si aucun paquet n'attend.
+  serviceDisplay();
+}
+
+void displayPacketCount() {
+  tft.fillRect(0, Y_COUNTERS, tft.width(), 16, ILI9341_BLACK);
+  tft.setTextSize(2);
+  tft.setCursor(0, Y_COUNTERS);
+  tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
+  tft.print("Pkt:");
+  tft.print(packetCount);
+  // rxBad() lit un simple compteur RAM de RadioHead (pas d'accès SPI) :
+  // paquets vus par la radio mais rejetés (CRC invalide / FIFO corrompue).
+  uint16_t bad = rf95.rxBad();
+  tft.setTextColor((bad > 0) ? ILI9341_RED : ILI9341_WHITE, ILI9341_BLACK);
+  tft.print(" Rej:");
+  tft.print(bad);
+}
+
+// Découpe la zone RSSI en trois tranches afin de rendre la main entre elles.
+// Les fills s'arrêtent à SYM_X pour ne pas effacer le symbole de tendance.
+bool displayRSSIStep(int rssi, int snr) {
+  tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
+
+  if (rssiDrawPhase == 0) {
+    tft.fillRect(0, Y_RSSI, SYM_X, 16, ILI9341_BLACK);
+    tft.setTextSize(2);
+    tft.setCursor(0, Y_RSSI);
+    tft.setTextColor(ILI9341_YELLOW, ILI9341_BLACK);
+    tft.print("RSSI:");
+    tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
+    tft.print(rssi);
+    tft.print("dBm");
+  } else if (rssiDrawPhase == 1) {
+    tft.fillRect(0, Y_SNR, SYM_X, 16, ILI9341_BLACK);
+    tft.setTextSize(2);
+    tft.setCursor(0, Y_SNR);
+    tft.setTextColor(ILI9341_YELLOW, ILI9341_BLACK);
+    tft.print("SNR: ");
+    tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
+    tft.print(snr);
+    tft.print("dB");
+  } else {
+    tft.fillRect(0, Y_BESTWORST, SYM_X, 8, ILI9341_BLACK);
+    tft.setTextSize(1);
+    tft.setCursor(0, Y_BESTWORST);
+    tft.print("Best: "); tft.print(bestValue); tft.print("dBm  ");
+    tft.print("Worst: "); tft.print(worstValue); tft.print("dBm");
+  }
+
+  rssiDrawPhase++;
+  return rssiDrawPhase >= 3;
+}
+
+// Ordonnanceur coopératif TFT : au maximum une zone (ou colonne) par tour.
+//
+// Anti-contention SPI : RadioHead lit la FIFO radio DANS l'interruption DIO0
+// (RxDone), sur le même bus SPI que le TFT. Si cette ISR tombe au milieu d'un
+// dessin TFT, les deux transferts se corrompent (paquet rejeté, rxBad++).
+// On masque donc l'EIC (NVIC) pendant chaque tranche de dessin : le front
+// DIO0 reste latché (INTFLAG + NVIC pending) et l'ISR s'exécute dès le
+// démasquage, avec au pire ~25 ms de retard (la FIFO radio conserve le
+// paquet). Aucune trame n'est perdue.
+void serviceDisplay() {
+  if (!TFT_ENABLED || !tftRefreshEnabled || rf95.available()) return;
+  digitalWrite(RFM95_CS, HIGH);
+
+  NVIC_DisableIRQ(EIC_IRQn);
+
+  if (headerDirty) {
+    displayPacketCount();
+    headerDirty = false;
+  } else if (rssiDirty) {
+    rssiDirty = !displayRSSIStep(pendingRssi, pendingSnr);
+  } else if (gpsDirty) {
+    displayGpsInfo();
+    gpsDirty = false;
+    gpsAgeDirty = false;
+  } else if (symbolDirty) {
+    if (pendingSymbol > 0) up();
+    else if (pendingSymbol < 0) down();
+    else circle();
+    symbolDirty = false;
+  } else if (statusDirty) {
+    displayStatus(pendingStatus, pendingStatusColor);
+    statusDirty = false;
+  } else if (liveRssiDirty) {
+    updateLiveRssiDisplay(lastLiveRssi);
+    liveRssiDirty = false;
+  } else if (gpsAgeDirty) {
+    displayGpsAge();
+    gpsAgeDirty = false;
+  } else if (msgAgeDirty) {
+    displayMsgAge();
+    msgAgeDirty = false;
+  } else if (graphRequested || graphDrawing) {
+    drawRSSIGraph();
+  }
+
+  NVIC_EnableIRQ(EIC_IRQn);
 }
 
 void updateRSSIStats(int rssi) {
@@ -391,35 +593,19 @@ void updateRSSIStats(int rssi) {
 
 void displayHeader() {
   if (!tftRefreshEnabled) return;
-  tft.fillRect(0, 0, tft.width(), 72, ILI9341_BLACK);
+  tft.fillRect(0, 0, tft.width(), 44, ILI9341_BLACK);
   tft.setTextSize(2);
-  tft.setCursor(0, 0);
+  tft.setCursor(0, Y_TITLE);
   tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
-  tft.println("LoRa Remora RX v2.1");
-  
-  tft.setTextSize(1);
-  tft.print("Paquets: "); tft.println(packetCount);
-  tft.print("Freq: "); tft.print(RF95_FREQ); tft.println(" MHz");
-  tft.print("SF12/BW62.5/CR4:8");
-}
+  tft.print("LoRa Remora RX v2.2");
 
-void displayRSSI(int rssi, int snr) {
-  if (!tftRefreshEnabled) return;
-  tft.fillRect(0, 80, tft.width(), 48, ILI9341_BLACK);
-  tft.setTextSize(2);
-  tft.setCursor(0, 80);
-  tft.setTextColor(ILI9341_YELLOW, ILI9341_BLACK);
-  tft.print("RSSI:");
-  tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
-  tft.print(rssi); tft.println("dBm");
-  
-  tft.setTextSize(2);
-  tft.print("SNR: "); tft.print(snr); tft.println("dB");
-  
-  // Statistiques
+  displayPacketCount();
+
   tft.setTextSize(1);
-  tft.print("Best: "); tft.print(bestValue); tft.print("dBm  ");
-  tft.print("Worst: "); tft.print(worstValue); tft.println("dBm");
+  tft.setCursor(0, Y_FREQ);
+  tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
+  tft.print("Freq: "); tft.print(RF95_FREQ);
+  tft.print(" MHz  SF12/BW62.5/CR4:8");
 }
 
 // Analyse un message reçu et met à jour la dernière position / l'âge du fix.
@@ -495,7 +681,7 @@ void parseGpsMessage(const char* msg) {
 // Affiche un nombre de secondes sous forme lisible : "12s", "3m05s", "1h02m".
 void printDuration(long totalSec) {
   if (totalSec < 0) {
-    tft.print("inconnu");
+    tft.print("unknown");
     return;
   }
   long h = totalSec / 3600;
@@ -512,91 +698,134 @@ void printDuration(long totalSec) {
   tft.print(buf);
 }
 
-// Affiche la dernière position GPS reçue et le temps écoulé depuis le fix.
-void displayGpsInfo() {
-  if (!tftRefreshEnabled) return;
-  tft.fillRect(0, 130, tft.width(), 58, ILI9341_BLACK);
-  tft.setCursor(0, 130);
+// Ligne "âge du fix" (zone LAST GPS FIX), rafraîchie une fois par seconde.
+void displayGpsAge() {
+  if (!tftRefreshEnabled || !haveGpsData) return;
 
-  if (!haveGpsData) {
-    tft.setTextColor(ILI9341_DARKGREY, ILI9341_BLACK);
-    tft.setTextSize(1);
-    tft.println("GPS: en attente de position...");
-    if (lastVoltage >= 0.0f) {
-      tft.setTextColor(ILI9341_CYAN, ILI9341_BLACK);
-      tft.print("Batt TX: ");
-      tft.print(lastVoltage, 1);
-      tft.println(" V");
-    }
-    return;
-  }
-
-  tft.setTextColor(ILI9341_GREEN, ILI9341_BLACK);
+  tft.fillRect(0, Y_FIX_AGE, tft.width(), 16, ILI9341_BLACK);
   tft.setTextSize(2);
-  tft.print("Lat: "); tft.println(lastLat);
-  tft.print("Lon: "); tft.println(lastLon);
-  tft.setTextSize(1);
+  tft.setCursor(0, Y_FIX_AGE);
   long elapsed = (fixAgeAtRx >= 0)
                  ? (fixAgeAtRx + (long)((millis() - fixRxMillis) / 1000UL))
                  : -1;
 
   tft.setTextColor(ILI9341_CYAN, ILI9341_BLACK);
-  tft.print("Fix il y a ");
-  if (elapsed >= 0 && elapsed > 600) {
-    tft.setTextColor(ILI9341_ORANGE, ILI9341_BLACK);
-  } else {
-    tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
-  }
+  tft.print("GPS ");
+  tft.setTextColor((elapsed > 600) ? ILI9341_ORANGE : ILI9341_WHITE,
+                   ILI9341_BLACK);
   printDuration(elapsed);
 
-  if (lastMsgKind == 'N') {
-    tft.setTextColor(ILI9341_GREEN, ILI9341_BLACK);
-    tft.print("  [NEW]");
-  } else if (lastMsgKind == 'R') {
-    tft.setTextColor(ILI9341_YELLOW, ILI9341_BLACK);
-    tft.print("  [PING]");
+  //tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
+  //if (lastNumSV >= 0) { tft.print(" SV"); tft.print(lastNumSV); }
+  //if (lastFixType >= 0) { tft.print(" "); tft.print(lastFixType); tft.print("D"); }
+}
+
+// Zone LAST GPS FIX : étiquette + coordonnées (info prioritaire : taille 3,
+// noir sur bandeau blanc) + âge du fix.
+void displayGpsInfo() {
+  if (!tftRefreshEnabled) return;
+  tft.fillRect(0, Y_FIX_LABEL, tft.width(), Y_MSG_LABEL - Y_FIX_LABEL,
+               ILI9341_BLACK);
+  tft.setTextSize(2);
+  tft.setCursor(0, Y_FIX_LABEL);
+  tft.setTextColor(ILI9341_CYAN, ILI9341_BLACK);
+  tft.print("LAST GPS FIX");
+
+  if (!haveGpsData) {
+    tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
+    tft.setCursor(0, Y_LAT);
+    tft.print("Waiting for");
+    tft.setCursor(0, Y_LON);
+    tft.print("position...");
+    return;
   }
 
+  tft.fillRect(0, Y_BAND, tft.width(), BAND_H, ILI9341_WHITE);
+  tft.setTextSize(3);
+  tft.setTextColor(ILI9341_BLACK, ILI9341_WHITE);
+  tft.setCursor(4, Y_LAT);
+  tft.print(lastLat);
+  tft.setCursor(4, Y_LON);
+  tft.print(lastLon);
+
+  displayGpsAge();
+}
+
+// Zone DERNIER MESSAGE LORA : étiquette + type ([NEW]/[PING]) + temps écoulé
+// depuis le dernier paquet + tension batterie émetteur. Rafraîchie chaque
+// seconde : au-delà de 11 min sans paquet (ping attendu toutes les 10 min),
+// le temps passe en rouge = lien radio perdu.
+void displayMsgAge() {
+  if (!tftRefreshEnabled) return;
+
+  tft.fillRect(0, Y_MSG_LABEL, tft.width(), 34, ILI9341_BLACK);
+  tft.setTextSize(2);
+  tft.setCursor(0, Y_MSG_LABEL);
+  tft.setTextColor(ILI9341_CYAN, ILI9341_BLACK);
+  tft.print("LAST MSG");
+  if (lastMsgKind == 'N') {
+    tft.setTextColor(ILI9341_GREEN, ILI9341_BLACK);
+    tft.print(" [NEW]");
+  } else if (lastMsgKind == 'R') {
+    tft.setTextColor(ILI9341_YELLOW, ILI9341_BLACK);
+    tft.print(" [PING]");
+  }
+
+  tft.setCursor(0, Y_MSG_AGE);
+  tft.setTextColor(ILI9341_CYAN, ILI9341_BLACK);
+  tft.print("Rx ");
+  if (lastPacketTime == 0) {
+    tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
+    tft.print("---");
+    return;
+  }
+  long elapsed = (long)((millis() - lastPacketTime) / 1000UL);
+  tft.setTextColor((elapsed > 660) ? ILI9341_RED : ILI9341_WHITE,
+                   ILI9341_BLACK);
+  printDuration(elapsed);
+  tft.setTextColor(ILI9341_CYAN, ILI9341_BLACK);
+  tft.print(" - Bat");
+
   if (lastVoltage >= 0.0f) {
-    tft.setTextColor(ILI9341_CYAN, ILI9341_BLACK);
-    tft.print("  Batt: ");
+    tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
+    tft.print(" ");
     tft.print(lastVoltage, 1);
-    tft.println(" V");
+    tft.print("V");
   }
 }
 
 void displayStatus(const char* status, uint16_t color) {
   if (!tftRefreshEnabled) return;
+  tft.fillRect(0, Y_STATUS, tft.width(), 16, ILI9341_BLACK);
   tft.setTextSize(2);
-  tft.setCursor(0, 200); // Déplacé plus haut pour laisser place au graphique
+  tft.setCursor(0, Y_STATUS);
   tft.setTextColor(color, ILI9341_BLACK);
   tft.print(status);
-  tft.print("          "); // Effacer ancien texte
 }
 
 void clearSymbol() {
   if (!tftRefreshEnabled) return;
-  tft.fillRect(180, 78, 40, 40, ILI9341_BLACK);
+  tft.fillRect(SYM_X, SYM_Y, 40, 40, ILI9341_BLACK);
 }
 
 void circle() {
   // Indicateur signal stable - signe égal
   clearSymbol();
-  tft.fillRect(184, 86, 32, 8, ILI9341_WHITE);
-  tft.fillRect(184, 102, 32, 8, ILI9341_WHITE);
+  tft.fillRect(SYM_X + 4, SYM_Y + 8, 32, 8, ILI9341_WHITE);
+  tft.fillRect(SYM_X + 4, SYM_Y + 24, 32, 8, ILI9341_WHITE);
 }
 
 void up() {
   // Plus - signal s'améliore
   clearSymbol();
-  tft.fillRect(196, 82, 8, 32, ILI9341_GREEN);
-  tft.fillRect(184, 94, 32, 8, ILI9341_GREEN);
+  tft.fillRect(SYM_X + 16, SYM_Y + 4, 8, 32, ILI9341_GREEN);
+  tft.fillRect(SYM_X + 4, SYM_Y + 16, 32, 8, ILI9341_GREEN);
 }
 
 void down() {
   // Moins - signal se dégrade  
   clearSymbol();
-  tft.fillRect(184, 94, 32, 8, ILI9341_RED);
+  tft.fillRect(SYM_X + 4, SYM_Y + 16, 32, 8, ILI9341_RED);
 }
 
 // Fonction pour ajouter une nouvelle valeur RSSI à l'historique
@@ -609,72 +838,52 @@ void addRSSIToHistory(int rssi) {
   }
 }
 
-// Fonction pour dessiner le graphique RSSI en barres avec défilement fluide
+// Dessine une seule colonne du graphe par appel.
 void drawRSSIGraph() {
   if (!tftRefreshEnabled) return;
-
-  uint32_t currentTime = millis();
-  if (currentTime - lastGraphUpdate < GRAPH_UPDATE_MS) return;
-  lastGraphUpdate = currentTime;
 
   const int GRAPH_WIDTH = tft.width();
   const int GRAPH_HEIGHT = 60;
   const int GRAPH_Y_START = tft.height() - GRAPH_HEIGHT;
 
-  tft.fillRect(0, GRAPH_Y_START, GRAPH_WIDTH, GRAPH_HEIGHT, ILI9341_BLACK);
+  if (!graphDrawing) {
+    if (!graphRequested) return;
+    graphRequested = false;
+    graphMinRssi = -120;
+    graphMaxRssi = -20;
 
-  if (!rssiHistoryInitialized) {
-    tft.setTextSize(1);
-    tft.setCursor(10, GRAPH_Y_START + 15);
-    tft.setTextColor(ILI9341_DARKGREY);
-    tft.print("En attente de signaux RSSI...");
-    return;
-  }
-
-  tft.fillRect(1, GRAPH_Y_START + 1, GRAPH_WIDTH - 2, GRAPH_HEIGHT - 2, ILI9341_BLACK);
-  
-  // Calculer les limites RSSI pour l'échelle
-  int minRSSI = -120;
-  int maxRSSI = -20;
-  int validDataCount = 0;
-  
-  // Trouver les valeurs min/max dans l'historique
-  for (int i = 0; i < RSSI_HISTORY_SIZE; i++) {
-    if (rssiHistory[i] != 0) { // Ignorer les valeurs non initialisées
-      validDataCount++;
-      if (rssiHistory[i] < minRSSI) minRSSI = rssiHistory[i];
-      if (rssiHistory[i] > maxRSSI) maxRSSI = rssiHistory[i];
-    }
-  }
-  
-  // Dessiner les barres dans l'ordre chronologique (plus ancienne à gauche)
-  for (int i = 0; i < RSSI_HISTORY_SIZE; i++) {
-    int realIndex = (rssiHistoryIndex - RSSI_HISTORY_SIZE + i + RSSI_HISTORY_SIZE) % RSSI_HISTORY_SIZE;
-
-    if (rssiHistory[realIndex] != 0) {
-      int barX = (GRAPH_WIDTH * i) / RSSI_HISTORY_SIZE;
-      int barEnd = (GRAPH_WIDTH * (i + 1)) / RSSI_HISTORY_SIZE;
-      int barW = barEnd - barX;
-      if (barW < 1) barW = 1;
-
-      int barHeight = map(rssiHistory[realIndex], minRSSI, maxRSSI, 2, GRAPH_HEIGHT - 2);
-      barHeight = constrain(barHeight, 2, GRAPH_HEIGHT - 2);
-      int barY = GRAPH_Y_START + GRAPH_HEIGHT - barHeight;
-      
-      // Couleur basée sur la valeur RSSI (vert = bon, rouge = mauvais)
-      uint16_t barColor;
-      if (rssiHistory[realIndex] > -80) {
-        barColor = ILI9341_GREEN;
-      } else if (rssiHistory[realIndex] > -90) {
-        barColor = ILI9341_YELLOW;
-      } else if (rssiHistory[realIndex] > -110) {
-        barColor = ILI9341_ORANGE;
-      } else {
-        barColor = ILI9341_RED;
+    for (int i = 0; i < RSSI_HISTORY_SIZE; i++) {
+      int realIndex = (rssiHistoryIndex + i) % RSSI_HISTORY_SIZE;
+      graphSnapshot[i] = rssiHistory[realIndex];
+      if (graphSnapshot[i] != 0) {
+        if (graphSnapshot[i] < graphMinRssi) graphMinRssi = graphSnapshot[i];
+        if (graphSnapshot[i] > graphMaxRssi) graphMaxRssi = graphSnapshot[i];
       }
-      
-      // Dessiner la barre (répartie sur toute la largeur écran)
-      tft.fillRect(barX, barY, barW - 1, barHeight, barColor);
     }
+    graphDrawIndex = 0;
+    graphDrawing = true;
+  }
+
+  int barX = (GRAPH_WIDTH * graphDrawIndex) / RSSI_HISTORY_SIZE;
+  int barEnd = (GRAPH_WIDTH * (graphDrawIndex + 1)) / RSSI_HISTORY_SIZE;
+  int barW = barEnd - barX;
+  if (barW < 1) barW = 1;
+  tft.fillRect(barX, GRAPH_Y_START, barW, GRAPH_HEIGHT, ILI9341_BLACK);
+
+  int value = graphSnapshot[graphDrawIndex];
+  if (value != 0) {
+    int barHeight = map(value, graphMinRssi, graphMaxRssi, 2, GRAPH_HEIGHT - 2);
+    barHeight = constrain(barHeight, 2, GRAPH_HEIGHT - 2);
+    int barY = GRAPH_Y_START + GRAPH_HEIGHT - barHeight;
+    uint16_t barColor = (value > -80) ? ILI9341_GREEN
+                          : (value > -90) ? ILI9341_YELLOW
+                          : (value > -110) ? ILI9341_ORANGE
+                          : ILI9341_RED;
+    tft.fillRect(barX, barY, barW - 1, barHeight, barColor);
+  }
+
+  graphDrawIndex++;
+  if (graphDrawIndex >= RSSI_HISTORY_SIZE) {
+    graphDrawing = false;
   }
 }

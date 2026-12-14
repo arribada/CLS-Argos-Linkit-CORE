@@ -47,8 +47,8 @@ Application : balise tortue marine avec détachement, flottison et récupératio
 ## 2) Architecture
 
 ```
-┌─────────────────────┐     I2C TWIM1        ┌──────────────────────┐
-│  Linkit Core 3.2    │  SDA P0.27 / SCL P0.15│  Feather M0 RFM96    │
+┌─────────────────────┐     I2C TWIM0 (J5)   ┌──────────────────────┐
+│  Linkit Core 3.2    │  SDA P1.14 / SCL P1.13│  Feather M0 RFM96    │
 │  (nRF52840)         │◄────────────────────►│  esclave @ 0x42      │
 │                     │                       │                      │
 │  GPSService         │  Wake GPIO            │  LoraSender.ino      │
@@ -66,8 +66,8 @@ Application : balise tortue marine avec détachement, flottison et récupératio
 **Chaîne de données (état actuel) :**
 
 1. Linkit : acquisition GPS (~10 min) → événement `GNSS_SENSOR / SERVICE_LOG_UPDATED`.
-2. `LoraBridgeService` : trame I2C 21 octets → Feather ; poll ACK **`0x02`** (fix en cache).
-3. Feather : cache + flash → **TX LoRa `[NEW]` immédiate** (token `N`) ; ACK **`0x02`** dès réception du fix.
+2. `LoraBridgeService` : même trame I2C 21 octets envoyée après **deux bursts Argos consécutifs** ; poll ACK **`0x02`** à chaque copie.
+3. Feather : cache + flash → **TX LoRa `[NEW]` immédiate** (token `N`) à chaque copie ; ACK **`0x02`** dès réception du fix.
 4. Entre deux fixes Linkit : pings LoRa **`[PING]`** (token `R`) toutes les 10 min avec position cache.
 5. Récepteur : affichage position, `[NEW]`/`[PING]`, âge fix, tension batterie émetteur.
 
@@ -75,13 +75,21 @@ Application : balise tortue marine avec détachement, flottison et récupératio
 
 ## 3) Câblage
 
-### I2C (bus onboard Linkit = TWIM1)
+### I2C (bus externe Linkit = TWIM0, connecteur J5)
 
 | Signal | Feather M0 | Linkit Core |
 |---|---|---|
-| SDA | pin 20 | P0.27 (empreinte MS5803 / J5) |
-| SCL | pin 21 | P0.15 |
+| SDA | pin 20 | J5 **EXT1_GPIO1** (nRF **P1.14**) |
+| SCL | pin 21 | J5 **EXT1_GPIO2** (nRF **P1.13**) |
 | GND | GND | GND commun |
+
+> Pull-ups : le driver TWIM active les pull-ups internes du nRF (~13 kΩ) sur
+> SDA/SCL. Si les fronts sont trop mous à 400 kHz (fils longs), ajouter
+> 4,7 kΩ vers 3V3 sur chaque ligne.
+>
+> Historique : la Feather était sur TWIM1 (P0.27/P0.15, empreinte MS5803),
+> bus partagé avec le DAC Argos MCP4716 et le BMX160 → déplacée sur TWIM0
+> pour isoler électriquement le PA Argos (glitches I2C / error_code=31).
 
 ### Réveil GPIO
 
@@ -97,8 +105,8 @@ Application : balise tortue marine avec détachement, flottison et récupératio
 
 | Bus | Broches | Usage |
 |---|---|---|
-| **TWIM0** | SCL P1.13, SDA P1.14 (J5 GPIO1/2) | Capteurs externes |
-| **TWIM1** | SCL P0.15, SDA P0.27 | MCP4716 (PA Argos), BMX160, Feather LoRa `@ 0x42` |
+| **TWIM0** | SCL P1.13, SDA P1.14 (J5 GPIO1/2) | **Feather LoRa `@ 0x42`** (+ empreintes capteurs externes) |
+| **TWIM1** | SCL P0.15, SDA P0.27 | MCP4716 (PA Argos), BMX160 — isolés de la Feather |
 
 ### LoRa
 
@@ -185,6 +193,38 @@ Analyse `file4.csv` (~34 h, 17–18/06) : exiger **`0x03`** provoquait des retri
 
 **Les deux firmwares doivent être mis à jour ensemble** (retrait du critère `0x03` côté Linkit).
 
+### Phase 7 — Fiabilité du lien LoRa (pertes de trames récepteur)
+
+Constat terrain (11/08) : âges affichés de **20–30 min** sur le récepteur alors que le log Linkit montre 100 % des fixes livrés en I2C (ACK `0x02`, tentative 1) toutes les ~10 min. Conclusion : **des trames LoRa se perdent entre la Feather et le récepteur** (2–3 `[NEW]` consécutifs manqués). Deux causes visées :
+
+| Composant | Modification | Cause traitée |
+|---|---|---|
+| **Récepteur** | Masquage **NVIC** de l'EIC (`NVIC_DisableIRQ(EIC_IRQn)`) autour de chaque tranche de dessin TFT (`serviceDisplay`) et de la lecture RSSI directe (`checkRSSIContinuous`) : l'ISR radio (RxDone, qui lit la FIFO via SPI) est différée au lieu de corrompre le bus. ~~`SPI.usingInterrupt(pin)`~~ retiré : selon la version du core SAMD il masque `(1 << pin)` au lieu de `(1 << ligne_EIC)` (pin 3 = EXTINT 9) → aucune protection, confirmé en test (`rxBad` incrémenté, `rxGood=0`, `RSSI(pkt)=0`) | Contention SPI TFT/radio → erreurs CRC |
+| **Feather** | ~~Ré-émission unique de chaque `[NEW]` après 45 s~~ (retirée en phase 8, remplacée par la synchronisation Argos côté Linkit) | Perte RF ponctuelle (~6 s d'antenne par trame à SF12) |
+| **Récepteur** | Compteur **`Rejets`** (`rf95.rxBad()`) affiché à côté de `Paquets` sur le TFT (rouge si > 0) | Diagnostic terrain sans câble série |
+
+Duty cycle (deux copies par cycle) : 2 trames × ~6 s par 10 min ≈ **2 %**, sous la limite de 10 % de la bande 433,05–434,79 MHz.
+
+**Interprétation du compteur `Rejets` :** s'il grimpe aux moments des pertes → paquets arrivés mais corrompus (contention SPI résiduelle ou signal très dégradé) ; s'il reste à 0 pendant une perte → la trame n'est jamais arrivée à la radio (portée/obstacle, ou TX manquée côté Feather).
+
+**Interférence Argos (constat banc, 11/08 soir) :** le Linkit émet un burst Argos **~401 MHz / 350 mW toutes les ~60 s** (`ArgosTxService::process_gnss_burst`). À courte distance, ce burst aveugle le front-end du récepteur LoRa (~1 s sur les ~6 s d'antenne d'une trame SF12) → trame perdue sans RxDone (burst sur l'en-tête) ou rejetée en CRC (burst en cours de paquet). Le cycle GPS (~600 s) étant un multiple du période burst (~60 s), l'alignement de phase persiste plusieurs cycles → pertes groupées (explique les trous de 20-30 min du test terrain à courte distance). Confirmé au banc : pertes aléatoirement sur la 1ʳᵉ TX ou la ré-émission, jamais les deux. → Résolu en phase 8 par synchronisation sur le calendrier Argos.
+
+### Phase 8 — Deux TX LoRa synchronisées sur deux bursts Argos
+
+Contraintes : pas de voie retour récepteur→émetteur et pertes CRC ponctuelles. Solution : **c'est le Linkit qui choisit les instants d'émission**, puisqu'il connaît son propre calendrier Argos, et demande deux copies dans deux fenêtres calmes distinctes.
+
+| Composant | Modification |
+|---|---|
+| **Linkit** | `LoraBridgeService::start_tx()` arme `kCopiesPerFrame = 2`. Chaque copie attend un **`SERVICE_INACTIVE` de `ARGOS_TX`** différent avant `launch_tx()` |
+| **Linkit** | Après l'ACK de la première copie, la même trame est remise en attente jusqu'à la fin du burst Argos suivant |
+| **Linkit** | Garde-fou `kArgosQuietTimeoutMs = 75 s` appliqué séparément à chaque copie : si Argos n'émet pas, la copie est forcée |
+| **Linkit** | Le wake GPIO n'est asserté qu'au `launch_tx()` : la Feather dort pendant l'attente (≤ 60 s) |
+| **Feather** | Aucune minuterie de répétition locale : chaque écriture I2C déclenche immédiatement une TX, et le Linkit orchestre les deux copies |
+
+Latence : première copie ≤ ~60 s après le fix, seconde copie après le burst suivant (~60 s plus tard). L'âge affiché reste exact via `gpsEpoch`. Les pings autonomes `R` restent non synchronisés.
+
+**Les deux firmwares doivent être mis à jour ensemble** (sinon : double émission ou émission non synchronisée).
+
 ---
 
 ## 5) État actuel — Linkit Core
@@ -195,8 +235,8 @@ Analyse `file4.csv` (~34 h, 17–18/06) : exiger **`0x03`** provoquait des retri
 |---|---|
 | `LORA_WAKE_PIN` | `GPIO_EXT1_GPIO3` (P1.01) |
 | Wake au boot | LOW via `GPIOPins::initialise()` |
-| TWIM0 | Activé — capteurs J5 (P1.13/P1.14) |
-| TWIM1 | Feather + MCP4716 + capteurs onboard |
+| TWIM0 | Activé — Feather LoRa sur J5 (P1.13/P1.14) |
+| TWIM1 | MCP4716 + capteurs onboard (isolés de la Feather) |
 
 ### 5.2 Services LoRa
 
@@ -213,7 +253,7 @@ void lora_wake_deassert();  // GPIO LOW
 
 | Paramètre | Valeur |
 |---|---|
-| Bus / adresse | TWIM1 / `0x42` |
+| Bus / adresse | TWIM0 (J5 EXT1 GPIO1/2) / `0x42` |
 | Trame | 21 octets, header `0xAA` |
 | Envoi | **non bloquant, sans aucun `delay`** (tâches postées au `Scheduler`) |
 | Retry max | **25** tentatives × ~600 ms ≈ **15 s** (en arrière-plan) |
@@ -223,10 +263,11 @@ void lora_wake_deassert();  // GPIO LOW
 
 **Séquence d'envoi (asynchrone, deux phases planifiées) :**
 
-1. `start_tx()` : construit la trame (avec `gpsEpoch`), `lora_wake_assert()`, poste `tx_step()` à +150 ms, **puis rend la main** (Argos continue).
-2. `tx_step()` (phase écriture) : write 21 octets (si pas écrit ou ACK `0x01`), puis **planifie** `tx_read_ack()` à +100 ms et rend la main — **aucun `delay` bloquant**.
-3. `tx_read_ack()` (phase lecture) : read ACK. Si **`0x02`** → `lora_wake_deassert()`, terminé.
-4. Sinon, si tentatives restantes → re-poste `tx_step()` à +500 ms ; sinon abandon + `lora_wake_deassert()`.
+1. `start_tx()` : construit la trame (avec `gpsEpoch`), arme deux copies et attend la prochaine fin de burst Argos.
+2. `launch_tx()` : assert le wake puis poste `tx_step()` à +150 ms.
+3. `tx_step()` (phase écriture) : write 21 octets (si pas écrit ou ACK `0x01`), puis **planifie** `tx_read_ack()` à +100 ms et rend la main — **aucun `delay` bloquant**.
+4. `tx_read_ack()` (phase lecture) : read ACK. Si **`0x02`** → `lora_wake_deassert()`, puis remet la seconde copie en attente du burst Argos suivant.
+5. Sinon, si tentatives restantes → re-poste `tx_step()` à +500 ms ; sinon abandon de cette copie, wake LOW, puis attente de la fenêtre de la copie suivante.
 
 ### 5.3 Driver PA Argos — `artic_sat/pa_driver.cpp`
 
@@ -263,7 +304,7 @@ Le gain PA peut être **approximatif** lors d'un fallback (4 paliers GPIO vs DAC
 | Fonctionnalité | Implémentation |
 |---|---|
 | Esclave I2C | `@ 0x42`, 400 kHz |
-| Fix I2C reçu | Cache + flash + **`transmitPosition(true)` immédiat** (token `N`) |
+| Fix I2C reçu | Cache + flash + **`transmitPosition(true)` immédiat** (token `N`) — deux écritures I2C par cycle, après deux bursts Argos consécutifs |
 | Ping périodique | `LORA_PING_MS = 10 min` → `transmitPosition(false)` (token `R`) |
 | Boot | Attente illimitée du premier fix I2C |
 | ACK | `0x01` prêt / **`0x02` fix en cache** (critère succès Linkit) |
@@ -279,7 +320,7 @@ Le gain PA peut être **approximatif** lors d'un fallback (4 paliers GPIO vs DAC
 1. `processReceivedFrame()` — peut déclencher TX `[NEW]` + ACK `0x02`
 2. Si boot sans fix → idle I2C
 3. Si ping dû → TX `[PING]`
-4. Si `!stayAwake` → deep sleep jusqu'au prochain ping
+4. Si `!stayAwake` → deep sleep jusqu'au prochain ping (`msUntilNextPing()`)
 5. Sinon → `idleWithI2c()`
 
 ### Message LoRa
@@ -307,12 +348,21 @@ Le gain PA peut être **approximatif** lors d'un fallback (4 paliers GPIO vs DAC
 
 **Fichier :** `linkit-lora/LoraReceiver_piezo/LoraReceiver_piezo.ino`
 
-| Affichage | Détail |
+**Interface (v2.2, en anglais)** — trois zones étiquetées, de haut en bas :
+
+| Zone | Contenu |
 |---|---|
-| `N` | **`[NEW]`** (vert) |
-| `R` | **`[PING]`** (jaune) |
-| Tension | **`Batt: X.X V`** (dernier token décimal) |
-| Âge fix | `A` du message + temps local depuis réception ; orange si > 600 s |
+| En-tête | Titre, `Pkt` / `Rej` (`rf95.rxBad()`, rouge si > 0) en taille 2, fréquence + config modem |
+| Signal | RSSI / SNR (taille 2), Best/Worst, symbole de tendance à droite |
+| **LAST GPS FIX** | Coordonnées en **taille 3, noir sur bandeau blanc** (info prioritaire), `Age` (orange si > 600 s) + SV + type de fix (taille 2) |
+| **LAST MSG** | Type `[NEW]` (vert) / `[PING]` (jaune), `Rx … ago` (**rouge si > 660 s** = lien radio perdu, ping attendu toutes les 10 min) + batterie TX (taille 2) |
+| Bas d'écran | Statut (taille 2 : `SEARCHING…` / `MESSAGE RECEIVED` / `NO SIGNAL`), Live RSSI, graphe RSSI |
+
+Pas de gris sur fond noir (illisible) : tout le texte secondaire est en blanc, les étiquettes de zone en cyan.
+
+L'âge du fix et l'âge du dernier message sont rafraîchis chaque seconde. La distinction est importante : un **fix vieux** avec un **message récent** = le lien radio va bien mais l'émetteur n'a pas de fix frais ; un **message vieux** = trames LoRa perdues ou émetteur muet.
+
+**Anti-contention SPI (phase 7) :** masquage NVIC de l'EIC autour de chaque tranche TFT (`serviceDisplay`) et de la lecture RSSI directe — l'IRQ RxDone de RadioHead (qui lit la FIFO radio en ISR sur le même bus SPI) est différée de ~25 ms max au lieu de corrompre le transfert ; le front DIO0 reste latché, aucun paquet perdu. `SPI.usingInterrupt(pin)` est inopérant sur ce core SAMD (masque la mauvaise ligne EIC).
 
 ---
 
@@ -331,7 +381,11 @@ Le gain PA peut être **approximatif** lors d'un fallback (4 paliers GPIO vs DAC
 Linkit                          Feather
   │                               │
   ├─ … acquisition GPS …          │ deep sleep (~10 min)
-  ├─ fix → start_tx               │
+  ├─ fix → start_tx (trame en     │
+  │   attente, Feather dort)      │
+  ├─ … burst Argos (~401 MHz) …   │
+  ├─ fin de burst (SERVICE_       │
+  │   INACTIVE) → launch_tx       │
   ├─ lora_wake_assert ────────────►│ réveil GPIO (HIGH)
   ├─ tx_step: write 21 octets ───►│ receiveEvent → processReceivedFrame
   │   (non bloquant, +150 ms)     ├─ TX LoRa [NEW] (~1–2 s SF12)
@@ -339,7 +393,11 @@ Linkit                          Feather
   │   (planifié +100 ms / +500 ms) │
   ├─ ACK=0x02 → succès            │
   ├─ lora_wake_deassert (LOW)     │
-  │                               ├─ deep sleep immédiat (WAKE LOW) ou idle ≤5 s*
+  │                               ├─ deep sleep immédiat (WAKE LOW)*
+  ├─ … burst Argos suivant …      │
+  ├─ fin de burst → copie 2       │
+  ├─ wake + même trame I2C ──────►├─ deuxième TX LoRa [NEW]
+  ├─ ACK=0x02 puis wake LOW       ├─ deep sleep immédiat
   │                               ├─ ping [PING] si timer 10 min
   └─ prochain cycle GPS …         └─ réveil GPIO → [NEW] …
 ```
@@ -404,7 +462,7 @@ Si le fil GPIO est rompu, la Feather se réveille quand même sur son **timer de
 
 | Axe | Description | Bénéfice |
 |---|---|---|
-| **Feather sur TWIM0 (J5 GPIO1/2)** | Déplacer I2C LoRa sur bus externe ; MCP4716 seul sur TWIM1 | Isolation électrique (gain incertain sur glitches MCP4716) |
+| ✅ **Feather sur TWIM0 (J5 GPIO1/2)** | *(Fait — `kI2cBus=0`, recâblage SDA→EXT1_GPIO1, SCL→EXT1_GPIO2)* MCP4716 seul maître d'œuvre sur TWIM1 | Isolation électrique du PA Argos |
 | **Diagnostiquer MCP4716** | Scope / scan I2C ; corrélation avec TX Argos RF | Réduire fréquence fallback RFPA133 |
 | **Aligner timers GPS et LoRa** | Resync ping sur fix I2C (partiellement fait) ou ping dérivé du wake GPS | Réduire les `[PING]` avec age élevé |
 | ✅ **Wake asserté juste avant l'envoi** | *(Fait — phase 5)* `lora_wake_assert()` dans `start_tx()` (plus au démarrage GPS) ; `deassert` après ACK **`0x02`** | Autonomie Feather + `WAKE_HOLD_MS` réduit |
