@@ -51,6 +51,7 @@
 #include "etl/error_handler.h"
 #include "memory_monitor_service.hpp"
 #include "dive_mode_service.hpp"
+#include "lora_bridge_service.hpp"
 
 
 FileSystem *main_filesystem;
@@ -601,6 +602,9 @@ int main()
 
 	DEBUG_TRACE("Memory monitor...");
 	MemoryMonitorService memory_monitor_service;
+
+	DEBUG_TRACE("LoRa bridge (I2C -> Feather)...");
+	LoraBridgeService lora_bridge_service;
 
 #ifdef WCHG_INTB_PIN
 	DEBUG_TRACE("Dive mode monitor...");

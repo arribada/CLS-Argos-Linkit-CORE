@@ -1,4 +1,18 @@
-# CLS-Argos-Linkit-CORE
+# CLS-Argos-Linkit-CORE — variante LoRa (Fondation Octopus)
+
+> **Ce dépôt est un fork de [arribada/CLS-Argos-Linkit-CORE](https://github.com/arribada/CLS-Argos-Linkit-CORE)** (base : `v3.4.6`), maintenu par la [Fondation Octopus](https://github.com/Fondation-Octopus).
+>
+> Il ajoute au firmware Linkit Core une liaison **I2C vers une carte Adafruit Feather M0 RFM96 (LoRa 433 MHz)** : à chaque fix GPS, la position est transmise à la Feather, qui la diffuse en LoRa vers un récepteur portable. Usage visé : retrouver une balise (tortue marine) après détachement.
+>
+> - Documentation de la variante : [LORA-SYNC.md](LORA-SYNC.md)
+> - Sketches Arduino de la Feather émettrice, du récepteur et des tests : [linkit-lora/](linkit-lora/)
+> - Flashage : [FLASH-PROCEDURE.md](FLASH-PROCEDURE.md), [FLASH-DFU-UTILISATEUR.md](FLASH-DFU-UTILISATEUR.md)
+>
+> *This is a fork of the Arribada/CLS Linkit CORE firmware adding an I2C link to a Feather M0 LoRa board that broadcasts the tracker's GPS position over LoRa. Detailed documentation is in French in [LORA-SYNC.md](LORA-SYNC.md).*
+>
+> Le firmware d'origine reste la propriété de ses auteurs (CLS / Arribada) ; le dépôt amont ne précise pas encore de licence.
+
+---
 
 Welcome to the CLS-Argos-Linkit-CORE repository! This repository serves as the firmware repository for the Linkit Core device. It is compatible with the GenTracker phone app and works seamlessly with the Pylinkit python tool. Here, you'll find all the necessary firmware files for the Linkit Core device, enabling you to customize and optimize your tracking solutions.
 

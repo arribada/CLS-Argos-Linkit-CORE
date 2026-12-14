@@ -70,6 +70,9 @@ execute_process(
 add_executable(${TARGET_NAME})
 set(CMAKE_EXECUTABLE_SUFFIX ".elf")
 
+set(LORA_COPIES_PER_FRAME 2 CACHE STRING
+    "Number of LoRa copies sent for each GPS frame")
+
 target_include_directories(${TARGET_NAME} SYSTEM PRIVATE
     ${SDK_ROOT}/components/ble/ble_services/ble_ancs_c
     ${SDK_ROOT}/components/ble/ble_services/ble_ias_c
@@ -239,6 +242,8 @@ target_sources(${TARGET_NAME} PRIVATE
     ${CORE_DIR}/services/argos_tx_service.cpp
     ${CORE_DIR}/services/argos_rx_service.cpp
     ${CORE_DIR}/services/uwdetector_service.cpp
+    ${CORE_DIR}/services/lora_bridge_service.cpp
+    ${PROJ_DIR}/core/services/lora_wake.cpp
     ${CORE_DIR}/logging/logger.cpp
     ${CORE_DIR}/util/haversine.cpp
     ${CORE_DIR}/filesystem/ota_flash_file_updater.cpp
@@ -298,6 +303,7 @@ target_compile_definitions(${TARGET_NAME} PRIVATE
     MODEL_SB=${MODEL_SB}
     MODEL_UW=${MODEL_UW}
     MODEL_CORE=${MODEL_CORE}
+    LORA_COPIES_PER_FRAME=${LORA_COPIES_PER_FRAME}
     BUILD_TYPE=${CMAKE_BUILD_TYPE}
     #SCHEDULER_DEBUG
     DEBUG_ENABLE=1

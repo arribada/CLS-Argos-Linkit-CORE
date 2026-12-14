@@ -26,7 +26,9 @@
 #define REED_SWITCH_ACTIVE_STATE   true
 #define SAT_PWR_EN     BSP::GPIO::GPIO_SAT_EN
 #define SAT_RESET      BSP::GPIO::GPIO_SAT_RESET
-#define EXT_LED_PIN    BSP::GPIO::GPIO_EXT1_GPIO3
+// J5 EXT1_GPIO3 (P1.01) : réveil module LoRa Feather (prioritaire sur la LED externe).
+// Câblage : J5 EXT1_GPIO3 -> Feather pin 5, GND commun.
+#define LORA_WAKE_PIN  BSP::GPIO::GPIO_EXT1_GPIO3
 #define EXT_I2C_BUS     BSP::I2C::I2C_0
 #define ONBOARD_I2C_BUS BSP::I2C::I2C_1
 #define BMX160_WAKEUP_PIN  BSP::GPIO::GPIO_INT1_AG
@@ -90,8 +92,6 @@ namespace BSP
 	    GPIO_G16_33,
 	    GPIO_SAT_RESET,
 	    GPIO_SAT_EN,
-	    GPIO_EXT1_GPIO1,
-	    GPIO_EXT1_GPIO2,
 	    GPIO_EXT1_GPIO3,
 	    GPIO_GPS_EXT_INT,
 	    GPIO_LED_GREEN,
