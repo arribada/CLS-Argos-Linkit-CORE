@@ -11,9 +11,9 @@ namespace {
 constexpr unsigned int MCP4716_I2C_RETRIES     = 5;
 constexpr unsigned int MCP4716_I2C_RETRY_DELAY_MS = 20;
 
-// Compteur de bascules vers le PA de secours RFPA133 (gain GPIO approximatif vs
-// DAC calibre). Permet de quantifier en post-mission la perte de portee Argos
-// due aux glitches I2C du MCP4716 (audit error_code=31 / I2C_COMMS_ERROR).
+// Counter of fallbacks to the backup RFPA133 PA (approximate GPIO gain vs
+// calibrated DAC). Allows quantifying, after the mission, the Argos range loss
+// caused by MCP4716 I2C glitches (error_code=31 / I2C_COMMS_ERROR audit).
 unsigned int g_rfpa133_fallback_count = 0;
 
 void note_rfpa133_fallback(const char *reason, unsigned int mW) {
@@ -22,10 +22,10 @@ void note_rfpa133_fallback(const char *reason, unsigned int mW) {
 	           reason, mW, g_rfpa133_fallback_count);
 }
 
-// Avale TOUTES les exceptions (ErrorCode et autres) : un glitch I2C du MCP4716
-// ne doit jamais remonter jusqu'au catch (ErrorCode) de la boucle principale
-// (ports/nrf52840/main.cpp), qui ferait basculer la carte en ErrorState
-// (error_code=31 = I2C_COMMS_ERROR) puis OffState en pleine mission.
+// Swallows ALL exceptions (ErrorCode and others): an MCP4716 I2C glitch must
+// never propagate up to the catch (ErrorCode) of the main loop
+// (ports/nrf52840/main.cpp), which would switch the board to ErrorState
+// (error_code=31 = I2C_COMMS_ERROR) and then OffState in the middle of a mission.
 bool mcp4716_i2c_write(const uint8_t *buffer, unsigned int length) {
 	for (unsigned int attempt = 1; attempt <= MCP4716_I2C_RETRIES; ++attempt) {
 		try {

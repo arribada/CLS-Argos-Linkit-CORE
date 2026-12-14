@@ -1,5 +1,5 @@
-// Variante de diagnostic issue de LoraSender.ino :
-// configuration et trames de production, sans I2C ni veille.
+// Diagnostic variant derived from LoraSender.ino:
+// production configuration and frames, without I2C or sleep.
 
 #include <SPI.h>
 #include <RH_RF95.h>
@@ -66,12 +66,12 @@ void loadFixFromFlash() {
       verifyChecksum(&persisted.fix)) {
     lastFix = persisted.fix;
     haveFix = true;
-    Serial.println("Fix valide charge depuis la flash");
+    Serial.println("Valid fix loaded from flash");
   } else {
-    Serial.println("Aucun fix valide en flash : envoi de NOFIX");
+    Serial.println("No valid fix in flash: sending NOFIX");
   }
 #else
-  Serial.println("Lecture flash indisponible sur cette cible");
+  Serial.println("Flash read not available on this target");
 #endif
 }
 
@@ -130,10 +130,10 @@ void transmitPosition() {
   Watchdog.enable(16000);
 
   Serial.print("[TX result] queued=");
-  Serial.print(queued ? "oui" : "non");
+  Serial.print(queued ? "yes" : "no");
   Serial.print(" sent=");
-  Serial.print(sent ? "oui" : "non");
-  Serial.print(" duree=");
+  Serial.print(sent ? "yes" : "no");
+  Serial.print(" duration=");
   Serial.print(millis() - txStartMs);
   Serial.println(" ms");
 
@@ -147,7 +147,7 @@ void setup() {
 
   Serial.begin(115200);
   delay(100);
-  Serial.println("=== Test LoraSender sans I2C ni veille ===");
+  Serial.println("=== LoraSender test without I2C or sleep ===");
 
   loadFixFromFlash();
   Watchdog.enable(16000);
@@ -161,7 +161,7 @@ void setup() {
   delay(10);
 
   if (!rf95.init()) {
-    Serial.println("ERREUR: initialisation RFM95 impossible");
+    Serial.println("ERROR: RFM95 initialisation failed");
     while (1) {
       Watchdog.reset();
       digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
@@ -171,7 +171,7 @@ void setup() {
 
   setupLoRaForMaxRange();
   lastLoRaPingMs = millis();
-  Serial.println("Radio prête, premier envoi dans 10 secondes");
+  Serial.println("Radio ready, first transmission in 10 seconds");
 }
 
 void loop() {

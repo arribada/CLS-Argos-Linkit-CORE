@@ -1,16 +1,14 @@
-# CLS-Argos-Linkit-CORE — variante LoRa (Fondation Octopus)
+# CLS-Argos-Linkit-CORE — LoRa variant (Fondation Octopus)
 
-> **Ce dépôt est un fork de [arribada/CLS-Argos-Linkit-CORE](https://github.com/arribada/CLS-Argos-Linkit-CORE)** (base : `v3.4.6`), maintenu par la [Fondation Octopus](https://github.com/Fondation-Octopus).
+> **This repository is a fork of [arribada/CLS-Argos-Linkit-CORE](https://github.com/arribada/CLS-Argos-Linkit-CORE)** (base: `v3.4.6`), maintained by the [Fondation Octopus](https://github.com/Fondation-Octopus).
 >
-> Il ajoute au firmware Linkit Core une liaison **I2C vers une carte Adafruit Feather M0 RFM96 (LoRa 433 MHz)** : à chaque fix GPS, la position est transmise à la Feather, qui la diffuse en LoRa vers un récepteur portable. Usage visé : retrouver une balise (tortue marine) après détachement.
+> It adds to the Linkit Core firmware an **I2C link to an Adafruit Feather M0 RFM96 board (LoRa 433 MHz)**: on each GPS fix, the position is sent to the Feather, which broadcasts it over LoRa to a handheld receiver. Intended use: finding a tag (sea turtle) after it has been released.
 >
-> - Documentation de la variante : [LORA-SYNC.md](LORA-SYNC.md)
-> - Sketches Arduino de la Feather émettrice, du récepteur et des tests : [linkit-lora/](linkit-lora/)
-> - Flashage : [FLASH-PROCEDURE.md](FLASH-PROCEDURE.md), [FLASH-DFU-UTILISATEUR.md](FLASH-DFU-UTILISATEUR.md)
+> - Documentation of the variant: [LORA-SYNC.md](LORA-SYNC.md)
+> - Arduino sketches for the transmitter Feather, the receiver and the tests: [linkit-lora/](linkit-lora/)
+> - Flashing: [FLASH-PROCEDURE.md](FLASH-PROCEDURE.md) (build + flash), [FLASH-DFU-USER.md](FLASH-DFU-USER.md) (flash a prebuilt firmware)
 >
-> *This is a fork of the Arribada/CLS Linkit CORE firmware adding an I2C link to a Feather M0 LoRa board that broadcasts the tracker's GPS position over LoRa. Detailed documentation is in French in [LORA-SYNC.md](LORA-SYNC.md).*
->
-> Le firmware d'origine reste la propriété de ses auteurs (CLS / Arribada) ; le dépôt amont ne précise pas encore de licence.
+> The original firmware remains the property of its authors (CLS / Arribada); the upstream repository does not specify a licence yet.
 
 ---
 

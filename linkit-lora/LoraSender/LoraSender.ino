@@ -1,28 +1,28 @@
-// GPS LoRa Transmitter - Esclave I2C pour Adafruit Feather M0 RFM96 LoRa 433 MHz
+// GPS LoRa Transmitter - I2C slave for Adafruit Feather M0 RFM96 LoRa 433 MHz
 //
-// Connexions :
-//   I2C (Linkit TWIM0 = bus externe, connecteur J5) :
+// Connections:
+//   I2C (Linkit TWIM0 = external bus, connector J5):
 //     SDA Feather pin 20 -> Linkit J5 EXT1_GPIO1 (nRF P1.14)
 //     SCL Feather pin 21 -> Linkit J5 EXT1_GPIO2 (nRF P1.13)
-//     GND commun
-//     Pull-ups : internes nRF (~13 kOhm) activees par le driver TWIM ; si les
-//     fronts sont trop mous a 400 kHz (fils longs), ajouter 4,7 kOhm vers 3V3.
-//     (Anciennement TWIM1 P0.27/P0.15 via l'empreinte MS5803 : bus partage avec
-//      le DAC Argos MCP4716 -> deplace sur TWIM0 pour isoler le PA Argos.)
-//   Réveil GPIO (Linkit J5 EXT1_GPIO3 = nRF P1.01) :
+//     Common GND
+//     Pull-ups: internal nRF pull-ups (~13 kOhm) enabled by the TWIM driver; if
+//     edges are too slow at 400 kHz (long wires), add 4.7 kOhm to 3V3.
+//     (Previously TWIM1 P0.27/P0.15 via the MS5803 footprint: bus shared with
+//      the Argos DAC MCP4716 -> moved to TWIM0 to isolate the Argos PA.)
+//   GPIO wake (Linkit J5 EXT1_GPIO3 = nRF P1.01):
 //     J5 EXT1_GPIO3 -> Feather pin 5 (WAKE_PIN)
-//     Linkit au repos : LOW, pendant acquisition GPS : HIGH
+//     Linkit idle: LOW, during an I2C transfer: HIGH
 //
-// Protocole :
-//   - Ping LoRa toutes les LORA_PING_MS avec dernière position (token R)
-//   - Token N émis immédiatement à chaque fix I2C valide. Le Linkit présente
-//     deux fois la même trame, après deux bursts Argos consécutifs : deux TX
-//     LoRa partent donc dans deux fenêtres calmes distinctes afin d'augmenter
-//     la probabilité de réception (voir LoraBridgeService).
-//   - ACK I2C read : 0x00 trame rejetée (taille/en-tête/checksum), 0x01 prêt
-//     sans fix en cache, 0x02 trame validée / fix en cache (succès Linkit).
-//     L'ACK est calculé dans l'ISR de réception sur la trame qui vient d'être
-//     reçue : 0x02 garantit que CETTE trame a été acceptée.
+// Protocol:
+//   - LoRa ping every LORA_PING_MS with the last position (token R)
+//   - Token N sent immediately on each valid I2C fix. The Linkit presents the
+//     same frame twice, after two consecutive Argos bursts: two LoRa TX
+//     therefore go out in two distinct quiet windows to increase the
+//     probability of reception (see LoraBridgeService).
+//   - I2C read ACK: 0x00 frame rejected (size/header/checksum), 0x01 ready
+//     with no cached fix, 0x02 frame accepted / fix cached (Linkit success).
+//     The ACK is computed in the receive ISR on the frame just received:
+//     0x02 guarantees that THIS frame was accepted.
 
 #include <SPI.h>
 #include <RH_RF95.h>
@@ -30,10 +30,10 @@
 #include <ArduinoLowPower.h>
 #include <Wire.h>
 
-// Persistance flash SAMD21 (dernier fix GPS). Pas de lib externe :
-// FlashStorage.h = core Arduino Zero ; FlashStorage_SAMD = fork khoih-prog pour Adafruit M0.
+// SAMD21 flash persistence (last GPS fix). No external library:
+// FlashStorage.h = Arduino Zero core; FlashStorage_SAMD = khoih-prog fork for Adafruit M0.
 #if defined(__SAMD21G18A__)
-#define FLASH_PERSIST_ADDR  0x0003DF00UL  // dernière rangée user flash (8 Ko bootloader @ 0x3E000)
+#define FLASH_PERSIST_ADDR  0x0003DF00UL  // last user flash row (8 KB bootloader @ 0x3E000)
 #endif
 
 #define RFM95_CS      8
@@ -42,7 +42,7 @@
 #define RF95_FREQ     434.0
 #define I2C_SLAVE_ADDR 0x42
 
-// Réveil matériel depuis le Linkit (J5 EXT1_GPIO3 / P1.01 -> pin 5)
+// Hardware wake from the Linkit (J5 EXT1_GPIO3 / P1.01 -> pin 5)
 #define WAKE_PIN      5
 
 #define LOW_POWER_ENABLED true
@@ -52,17 +52,17 @@
 #define LORA_PING_MS       (10UL * 60UL * 1000UL)
 #define WAKE_HOLD_MS       (5UL * 1000UL)
 #define DEEP_SLEEP_ENABLED true
-// Tranches courtes : LowPower.sleep() met a jour le timer via alarme RTC a chaque
-// timeout ; une seule longue veille de 10 min peut ne pas reveiller correctement.
+// Short slices: LowPower.sleep() updates the timer via an RTC alarm on each
+// timeout; a single long 10 min sleep may not wake up correctly.
 #define DEEP_SLEEP_CHUNK_MS (60UL * 1000UL)
 
 #define I2C_ACK_BAD_FRAME  0x00
 #define I2C_ACK_READY      0x01
 #define I2C_ACK_FIX_CACHED 0x02
 
-// Limiter l'usure du NVM (endurance garantie 25k cycles par rangee sur SAMD21) :
-// au plus une sauvegarde flash par heure (le premier fix apres boot est toujours
-// sauvegarde). Une position de secours vieille d'une heure suffit au recovery.
+// Limit NVM wear (guaranteed endurance 25k cycles per row on SAMD21):
+// at most one flash save per hour (the first fix after boot is always saved).
+// A one-hour-old backup position is good enough for recovery.
 #define FLASH_SAVE_MIN_INTERVAL_MS (60UL * 60UL * 1000UL)
 
 struct __attribute__((packed)) LoRaGPSData {
@@ -70,7 +70,7 @@ struct __attribute__((packed)) LoRaGPSData {
     uint8_t  valid;
     int32_t  lat;
     int32_t  lon;
-    uint32_t gpsEpoch;   // epoch UTC du fix (s) ; 0 = temps inconnu cote Linkit
+    uint32_t gpsEpoch;   // UTC epoch of the fix (s); 0 = time unknown on the Linkit side
     uint32_t hAcc;
     uint8_t  numSV;
     uint8_t  fixType;
@@ -85,7 +85,7 @@ struct PersistedGps {
 const uint32_t PERSIST_MAGIC = 0x47505331UL;
 
 #if defined(__SAMD21G18A__)
-// La structure doit tenir dans une seule page NVM (64 o) pour un unique WP.
+// The structure must fit in a single NVM page (64 bytes) for a single WP.
 static_assert(sizeof(PersistedGps) <= 64, "PersistedGps must fit in one NVM page");
 
 static void flashPersistWrite(const PersistedGps* data) {
@@ -95,25 +95,25 @@ static void flashPersistWrite(const PersistedGps* data) {
   const uint32_t nWords = (sizeof(PersistedGps) + 3U) / 4U;
 
   noInterrupts();
-  // Ecriture manuelle obligatoire : avec MANW=0 (defaut), le page buffer n'est
-  // committe que si l'on ecrit le DERNIER mot d'une page (16 mots), ce qui
-  // n'arrive jamais ici (7 mots) -> sans PBC/WP explicites, rien n'est persiste.
+  // Manual write is mandatory: with MANW=0 (default), the page buffer is only
+  // committed when the LAST word of a page (16 words) is written, which never
+  // happens here (7 words) -> without explicit PBC/WP, nothing is persisted.
   NVMCTRL->CTRLB.bit.MANW = 1;
 
-  // Effacer la rangee (256 o), ADDR en unites de 16 bits
+  // Erase the row (256 bytes), ADDR in 16-bit units
   while (!NVMCTRL->INTFLAG.bit.READY) {}
   NVMCTRL->ADDR.reg = addr / 2;
   NVMCTRL->CTRLA.reg = NVMCTRL_CTRLA_CMDEX_KEY | NVMCTRL_CTRLA_CMD_ER;
   while (!NVMCTRL->INTFLAG.bit.READY) {}
 
-  // Vider le page buffer puis le remplir (ecritures 32 bits)
+  // Clear the page buffer, then fill it (32-bit writes)
   NVMCTRL->CTRLA.reg = NVMCTRL_CTRLA_CMDEX_KEY | NVMCTRL_CTRLA_CMD_PBC;
   while (!NVMCTRL->INTFLAG.bit.READY) {}
   for (uint32_t i = 0; i < nWords; i++) {
     dst[i] = src[i];
   }
 
-  // Committer la page en flash
+  // Commit the page to flash
   NVMCTRL->ADDR.reg = addr / 2;
   NVMCTRL->CTRLA.reg = NVMCTRL_CTRLA_CMDEX_KEY | NVMCTRL_CTRLA_CMD_WP;
   while (!NVMCTRL->INTFLAG.bit.READY) {}
@@ -149,15 +149,15 @@ volatile bool inDeepSleep = false;
 volatile bool deepSleepEndedByGpio = false;
 volatile uint8_t i2cAckByte = I2C_ACK_READY;
 
-// Ancrage d'horloge pour calculer l'age du fix a partir de l'epoch GPS.
-// clockKnown reste false apres un reset (millis remis a zero) tant qu'aucune
-// nouvelle trame I2C n'a re-ancre l'horloge -> age "inconnu" (A-).
+// Clock anchor used to compute the fix age from the GPS epoch.
+// clockKnown stays false after a reset (millis back to zero) until a new I2C
+// frame has re-anchored the clock -> "unknown" age (A-).
 uint32_t clockEpochAnchor = 0;
 uint32_t millisAnchorForClock = 0;
 bool     clockKnown = false;
 
-// Sauvegarde flash differee (voir serviceDeferredFlashSave) : jamais pendant
-// que le Linkit dialogue sur l'I2C, et pas plus d'une fois par heure.
+// Deferred flash save (see serviceDeferredFlashSave): never while the Linkit
+// is talking on I2C, and no more than once per hour.
 bool     flashSavePending = false;
 uint32_t flashSavePendingSinceMs = 0;
 bool     flashSavedOnce = false;
@@ -183,11 +183,11 @@ void setLoRaSleepMode() {
 
 void wakeUpLoRa() {
   if (LOW_POWER_ENABLED && LORA_SLEEP_ENABLED) {
-    // Préchauffe réelle : l'oscillateur du SX127x ne démarre qu'à la SORTIE du
-    // mode sleep, et la FIFO n'y est pas accessible. Un simple delay() radio
-    // encore en sleep ne stabilise rien ; RadioHead (send()) passe en standby
-    // puis écrit la FIFO sans attendre. On force donc le standby ici, puis on
-    // laisse l'oscillateur/PLL se stabiliser avant le remplissage FIFO.
+    // Real warm-up: the SX127x oscillator only starts when LEAVING sleep mode,
+    // and the FIFO is not accessible in sleep. A plain delay() with the radio
+    // still asleep stabilises nothing; RadioHead (send()) switches to standby
+    // and writes the FIFO without waiting. So we force standby here, then let
+    // the oscillator/PLL settle before filling the FIFO.
     rf95.setModeIdle();
     delay(10);
   }
@@ -255,18 +255,19 @@ void loadFixFromFlash() {
   }
   memcpy((void*)&lastFix, &p.fix, sizeof(LoRaGPSData));
   haveFix = true;
-  // Apres un reset, on ne connait pas l'heure courante (millis remis a zero) :
-  // clockKnown reste false -> l'age sera "A-" jusqu'a la prochaine trame I2C.
+  // After a reset the current time is unknown (millis back to zero):
+  // clockKnown stays false -> the age will be "A-" until the next I2C frame.
   lastFixMillis = effectiveMillis();
   clockKnown = false;
-  // Eviter un ping immediat au boot avec une position flash deja vieillie.
+  // Avoid an immediate ping at boot with an already stale flash position.
   lastLoRaPingMs = effectiveMillis();
 }
 
-// Ecrit le fix en flash seulement quand le Linkit a relache la ligne de reveil :
-// l'ecriture NVM (erase + write) coupe les interruptions plusieurs ms, pendant
-// lesquelles l'esclave I2C etirerait SCL -- or le bus est partage cote Linkit
-// avec le DAC Argos MCP4716. Garde-fou : forcer apres 30 s si le wake reste haut.
+// Writes the fix to flash only once the Linkit has released the wake line:
+// the NVM write (erase + write) disables interrupts for several ms, during
+// which the I2C slave would stretch SCL -- and on the Linkit side the bus used
+// to be shared with the Argos DAC MCP4716. Fallback: force after 30 s if the
+// wake line stays high.
 void serviceDeferredFlashSave() {
   if (!flashSavePending) {
     return;
@@ -304,11 +305,11 @@ void receiveEvent(int numBytes) {
   i2cRxLen = n;
   i2cFrameReady = true;
 
-  // ACK immediat (le Linkit le lit ~100 ms apres l'ecriture, souvent avant que
-  // loop() ait traite la trame) mais base sur la validite de la trame RECUE :
-  // le checksum XOR de 20 octets se calcule en quelques us, meme en ISR.
-  // Ainsi 0x02 ne peut plus signifier "un vieux fix existe en cache" alors que
-  // la trame fraiche vient d'etre corrompue sur le bus.
+  // Immediate ACK (the Linkit reads it ~100 ms after the write, often before
+  // loop() has processed the frame) but based on the validity of the RECEIVED
+  // frame: the 20-byte XOR checksum takes a few us, even in an ISR.
+  // So 0x02 can no longer mean "an old fix exists in cache" while the fresh
+  // frame has just been corrupted on the bus.
   bool frameOk = false;
   if (n == sizeof(LoRaGPSData) && i2cRxBuf[0] == 0xAA) {
     uint8_t cs = 0;
@@ -318,9 +319,9 @@ void receiveEvent(int numBytes) {
     frameOk = (cs == i2cRxBuf[sizeof(LoRaGPSData) - 1]);
   }
   if (!frameOk) {
-    i2cAckByte = I2C_ACK_BAD_FRAME;             // -> le Linkit reessaie
+    i2cAckByte = I2C_ACK_BAD_FRAME;             // -> the Linkit retries
   } else if (i2cRxBuf[1] == 1) {
-    i2cAckByte = I2C_ACK_FIX_CACHED;            // fix valide, mis en cache par loop()
+    i2cAckByte = I2C_ACK_FIX_CACHED;            // valid fix, cached by loop()
   } else {
     i2cAckByte = haveFix ? I2C_ACK_FIX_CACHED : I2C_ACK_READY;
   }
@@ -330,7 +331,7 @@ void requestEvent() {
   Wire.write(i2cAckByte);
 }
 
-// Etat I2C : 0x02 si un fix est en cache, 0x01 sinon (critere de succes Linkit).
+// I2C state: 0x02 if a fix is cached, 0x01 otherwise (Linkit success criterion).
 void updateI2cAck() {
   i2cAckByte = haveFix ? I2C_ACK_FIX_CACHED : I2C_ACK_READY;
 }
@@ -348,8 +349,8 @@ void processReceivedFrame() {
   i2cFrameReady = false;
   interrupts();
 
-  // L'ACK a deja ete fixe dans receiveEvent (0x00 si trame rejetee) : ne pas
-  // le reecrire ici, le Linkit peut le lire avant que loop() ne tourne.
+  // The ACK has already been set in receiveEvent (0x00 if the frame was
+  // rejected): do not overwrite it here, the Linkit may read it before loop() runs.
   if (n != sizeof(LoRaGPSData) || frame.header != 0xAA || !verifyChecksum(&frame)) {
     return;
   }
@@ -360,9 +361,9 @@ void processReceivedFrame() {
     lastFixMillis = effectiveMillis();
     haveFix = true;
     interrupts();
-    // Sauvegarde flash differee : l'ecriture NVM coupe les interruptions
-    // plusieurs ms (l'esclave I2C etirerait SCL en plein dialogue Linkit).
-    // Elle sera faite par serviceDeferredFlashSave() une fois le wake relache.
+    // Deferred flash save: the NVM write disables interrupts for several ms
+    // (the I2C slave would stretch SCL in the middle of a Linkit exchange).
+    // It is done by serviceDeferredFlashSave() once the wake line is released.
     if (!flashSavedOnce ||
         (effectiveMillis() - lastFlashSaveMs) >= FLASH_SAVE_MIN_INTERVAL_MS) {
       if (!flashSavePending) {
@@ -373,33 +374,33 @@ void processReceivedFrame() {
     if (bootWaitingFix) {
       bootWaitingFix = false;
     }
-    // Re-ancrage de l'horloge sur l'epoch du fix (si le Linkit connait l'heure).
+    // Re-anchor the clock on the fix epoch (if the Linkit knows the time).
     if (frame.gpsEpoch != 0) {
       clockEpochAnchor = frame.gpsEpoch;
       millisAnchorForClock = effectiveMillis();
       clockKnown = true;
     }
-    // Resync du timer ping LoRa sur chaque fix I2C.
+    // Resync the LoRa ping timer on each I2C fix.
     lastLoRaPingMs = effectiveMillis();
-    // TX LoRa [NEW] immédiate (Linkit valide sur ACK 0x02, TX LoRa indépendante).
-    // Le Linkit a déjà synchronisé cet instant juste après un burst Argos.
+    // Immediate [NEW] LoRa TX (the Linkit succeeds on ACK 0x02, LoRa TX is independent).
+    // The Linkit has already timed this moment right after an Argos burst.
     transmitPosition(true);
     return;
   }
 
-  // valid==0 : pas de fix GPS cote Linkit. La trame porte alors l'heure
-  // courante du RTC Linkit dans gpsEpoch -> re-ancrer l'horloge dessus pour
-  // calculer un age de fix fiable (independant du compteur de veille du Feather).
-  // On ne touche PAS au fix en cache (lastFix), seulement a l'horloge.
+  // valid==0: no GPS fix on the Linkit side. The frame then carries the
+  // current Linkit RTC time in gpsEpoch -> re-anchor the clock on it to
+  // compute a reliable fix age (independent of the Feather's sleep counter).
+  // The cached fix (lastFix) is NOT touched, only the clock.
   if (frame.gpsEpoch != 0) {
     clockEpochAnchor = frame.gpsEpoch;
     millisAnchorForClock = effectiveMillis();
     clockKnown = true;
   }
 
-  // Emettre quand meme en LoRa :
-  // - fix en cache -> ping [PING] avec derniere position connue
-  // - pas de cache  -> NOFIX explicite
+  // Transmit over LoRa anyway:
+  // - cached fix -> [PING] with the last known position
+  // - no cache   -> explicit NOFIX
   if (haveFix) {
     transmitPosition(false);
   } else {
@@ -431,8 +432,8 @@ void transmitPosition(bool freshFix) {
   const char kind = freshFix ? 'N' : 'R';
 
   if (snapHaveFix) {
-    // Age calcule a partir de l'epoch GPS (robuste a un reset Feather). Si
-    // l'horloge n'est pas ancree (post-reset, en attente d'une trame) -> "A-".
+    // Age computed from the GPS epoch (robust to a Feather reset). If the
+    // clock is not anchored (after a reset, waiting for a frame) -> "A-".
     char ageStr[16];
     if (clockKnown && snap.gpsEpoch != 0) {
       uint32_t nowEpoch = clockEpochAnchor + (effectiveMillis() - millisAnchorForClock) / 1000UL;
@@ -477,7 +478,7 @@ void transmitPosition(bool freshFix) {
   lastLoRaPingMs = effectiveMillis();
 
   if (freshFix && digitalRead(WAKE_PIN) == LOW) {
-    // Autoriser un deep sleep immediat si le Linkit a deja relache le wake.
+    // Allow immediate deep sleep if the Linkit has already released the wake line.
     awakeUntilMs = millis();
   }
 
@@ -493,9 +494,9 @@ void idleWithI2c() {
 }
 
 uint32_t msUntilNextPing() {
-  // effectiveMillis() = millis() + temps de veille credite. millis() seul est
-  // gele en standby : sans ca le ping ne devient jamais "du" apres un sleep
-  // (donc aucun ping R quand le Linkit n'a pas de fix a transmettre).
+  // effectiveMillis() = millis() + credited sleep time. millis() alone is
+  // frozen in standby: without this the ping never becomes "due" after a sleep
+  // (hence no R ping when the Linkit has no fix to send).
   const uint32_t now = effectiveMillis();
   if (lastLoRaPingMs == 0) {
     return 0;
@@ -517,9 +518,9 @@ void enterDeepSleep(uint32_t sleepMs) {
   deepSleepEndedByGpio = false;
   inDeepSleep = true;
   LowPower.attachInterruptWakeup(WAKE_PIN, wakeIsr, CHANGE);
-  // Fermer la fenetre de course : si le Linkit a leve le wake entre le test de
-  // loop() et maintenant, ne pas partir dormir avec l'I2C coupe (Wire.end()),
-  // sinon il epuiserait ses 15 s de retries pendant notre tranche de 60 s.
+  // Close the race window: if the Linkit raised the wake line between the
+  // check in loop() and now, do not go to sleep with I2C disabled (Wire.end()),
+  // otherwise it would exhaust its 15 s of retries during our 60 s slice.
   bool slept = false;
   if (!deepSleepEndedByGpio && digitalRead(WAKE_PIN) == LOW) {
     LowPower.sleep(thisSleep);
@@ -530,9 +531,9 @@ void enterDeepSleep(uint32_t sleepMs) {
   const bool wokenByGpio = deepSleepEndedByGpio;
   deepSleepEndedByGpio = false;
 
-  // millis() fige en standby : crediter la tranche complete sur timeout RTC.
-  // Sur reveil GPIO (Linkit) ou sommeil annule, ne pas crediter une tranche
-  // entiere (evite les pings en rafale).
+  // millis() is frozen in standby: credit the full slice on an RTC timeout.
+  // On a GPIO (Linkit) wake or a cancelled sleep, do not credit a whole slice
+  // (avoids bursts of pings).
   const uint32_t msDelta = millis() - msBeforeSleep;
   if (wokenByGpio || !slept) {
     if (msDelta > 0) {
@@ -543,10 +544,9 @@ void enterDeepSleep(uint32_t sleepMs) {
   }
 
   restoreAfterDeepSleep();
-  // Maintien d'eveil seulement si le Linkit nous a reveilles (dialogue I2C
-  // imminent). Sur simple timeout RTC, se rendormir des le prochain tour de
-  // loop() : l'ancien maintien systematique de 5 s coutait ~8 % du temps
-  // eveille pour rien (5 s par tranche de 60 s).
+  // Stay awake only if the Linkit woke us up (I2C exchange imminent). On a
+  // plain RTC timeout, go back to sleep on the next loop() pass: the former
+  // systematic 5 s hold cost ~8 % of awake time for nothing (5 s per 60 s slice).
   awakeUntilMs = (wokenByGpio || !slept) ? (millis() + WAKE_HOLD_MS) : millis();
 }
 
@@ -591,9 +591,9 @@ void loop() {
   serviceDeferredFlashSave();
 
   if (bootWaitingFix && !haveFix) {
-    // Dormir aussi en attendant le premier fix : le Linkit leve la ligne de
-    // reveil avant chaque envoi I2C, rien ne peut donc etre rate en standby.
-    // (Avant : LowPower.idle(100) en boucle indefiniment -> surconsommation.)
+    // Also sleep while waiting for the first fix: the Linkit raises the wake
+    // line before each I2C transfer, so nothing can be missed in standby.
+    // (Previously: LowPower.idle(100) looping forever -> excess consumption.)
     if (millis() >= awakeUntilMs && digitalRead(WAKE_PIN) == LOW) {
       enterDeepSleep(DEEP_SLEEP_CHUNK_MS);
     } else {

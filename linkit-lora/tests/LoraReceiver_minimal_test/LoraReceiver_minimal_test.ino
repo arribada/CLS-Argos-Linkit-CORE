@@ -1,8 +1,8 @@
-// Récepteur LoRa minimal pour isoler les erreurs CRC.
+// Minimal LoRa receiver used to isolate CRC errors.
 //
-// Le TFT peut rester physiquement connecté, mais il n'est jamais initialisé ni
-// utilisé. Sa ligne CS est maintenue activement à HIGH pour libérer le bus SPI.
-// Aucun buzzer, Servo, lecture RSSI continue ou accès SPI TFT.
+// The TFT may stay physically connected, but it is never initialised or used.
+// Its CS line is actively held HIGH to free the SPI bus.
+// No buzzer, Servo, continuous RSSI polling or TFT SPI access.
 
 #include <SPI.h>
 #include <RH_RF95.h>
@@ -36,8 +36,8 @@ void printTimestamp() {
 void setup() {
   Serial.begin(115200);
   delay(1000);
-  Serial.println("=== Récepteur LoRa minimal ===");
-  Serial.println("TFT non initialise, TFT_CS force HIGH");
+  Serial.println("=== Minimal LoRa receiver ===");
+  Serial.println("TFT not initialised, TFT_CS forced HIGH");
   Serial.println("buzzer=OFF RSSI polling=OFF");
 
   pinMode(TFT_CS, OUTPUT);
@@ -53,7 +53,7 @@ void setup() {
   delay(10);
 
   if (!rf95.init()) {
-    Serial.println("ERREUR: initialisation RFM95 impossible");
+    Serial.println("ERROR: RFM95 initialisation failed");
     while (1) {
       delay(1000);
     }
@@ -62,7 +62,7 @@ void setup() {
   setupLoRaForMaxRange();
   lastRxGood = rf95.rxGood();
   lastRxBad = rf95.rxBad();
-  Serial.println("Radio prête: 434 MHz, SF12, BW62.5, CR4/8");
+  Serial.println("Radio ready: 434 MHz, SF12, BW62.5, CR4/8");
 }
 
 void loop() {

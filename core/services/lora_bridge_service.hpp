@@ -28,9 +28,9 @@ class LoraBridgeService : public Service {
 public:
 	// I2C bus index used to reach the LoRa peer. Matches EXT_I2C_BUS in
 	// ports/nrf52840/bsp/gentracker_v1.0/bsp.hpp : TWIM0, SCL=P1.13 (J5
-	// EXT1_GPIO2), SDA=P1.14 (J5 EXT1_GPIO1). Bus externe dedie a la Feather,
-	// isole du DAC Argos MCP4716 et du BMX160 qui restent seuls sur TWIM1.
-	// (Anciennement kI2cBus=1 / TWIM1 via l'empreinte MS5803.)
+	// EXT1_GPIO2), SDA=P1.14 (J5 EXT1_GPIO1). External bus dedicated to the
+	// Feather, isolated from the Argos DAC MCP4716 and the BMX160, which stay
+	// alone on TWIM1. (Previously kI2cBus=1 / TWIM1 via the MS5803 footprint.)
 	static constexpr uint8_t  kI2cBus        = 0;
 	// 7-bit slave address expected by the Feather sketch
 	static constexpr uint8_t  kSlaveAddress  = 0x42;
@@ -40,38 +40,38 @@ public:
 	static constexpr uint8_t  kFrameSize     = 21;
 
 	// ACK bytes returned by the Feather on an I2C read (requestEvent).
-	// 0x00 = derniere trame rejetee (taille/en-tete/checksum) -> retry.
-	// L'ACK est calcule par la Feather dans son ISR de reception, sur la trame
-	// qui vient d'etre recue : 0x02 garantit que CETTE trame a ete acceptee.
+	// 0x00 = last frame rejected (size/header/checksum) -> retry.
+	// The ACK is computed by the Feather in its receive ISR, on the frame that
+	// was just received: 0x02 guarantees that THIS frame was accepted.
 	static constexpr uint8_t  kAckReady      = 0x01;
 	static constexpr uint8_t  kAckFixCached  = 0x02;
 
 	// Retry I2C write + ACK read until the Feather confirms the fix is cached (ACK 0x02).
-	// Budget court (~25 tentatives x 600 ms ~= 15 s) reparti en arriere-plan via
-	// le Scheduler : le prochain fix/ping reprendra de toute facon. Surtout, plus
-	// aucune attente bloquante ne peut geler le scheduler (donc Argos).
+	// Short budget (~25 attempts x 600 ms ~= 15 s) spread in the background via
+	// the Scheduler: the next fix/ping will take over anyway. Above all, no
+	// blocking wait can freeze the scheduler (hence Argos) any more.
 	static constexpr unsigned int kMaxTxAttempts = 25;
 	static constexpr unsigned int kRetryDelayMs  = 500;
 	static constexpr unsigned int kPostWriteDelayMs = 100;
-	// Delai avant la premiere tentative : laisse a la Feather le temps de sortir
-	// de deep sleep apres l'assertion du wake GPIO.
+	// Delay before the first attempt: gives the Feather time to leave deep
+	// sleep after the wake GPIO is asserted.
 	static constexpr unsigned int kFirstStepDelayMs = 150;
 
-	// Synchronisation anti-interference Argos : le burst Argos (~401 MHz,
-	// 350 mW, toutes les ~60 s) aveugle le recepteur LoRa a courte distance et
-	// corrompt la trame SF12 (~6 s d'antenne). On attend donc la fin du
-	// prochain burst (SERVICE_INACTIVE de ARGOS_TX) avant de pousser la trame
-	// I2C : la TX LoRa de la Feather part dans la fenetre calme de ~55 s.
-	// Garde-fou si Argos n'emet pas (service off, pas d'evenement) : envoi
-	// force apres ce delai (> une periode de burst).
+	// Argos anti-interference synchronisation: the Argos burst (~401 MHz,
+	// 350 mW, every ~60 s) blinds the LoRa receiver at short range and
+	// corrupts the SF12 frame (~6 s on air). We therefore wait for the end of
+	// the next burst (ARGOS_TX SERVICE_INACTIVE) before pushing the I2C frame:
+	// the Feather's LoRa TX then goes out in the ~55 s quiet window.
+	// Fallback if Argos does not transmit (service off, no event): the frame
+	// is sent anyway after this delay (> one burst period).
 	static constexpr unsigned int kArgosQuietTimeoutMs = 75000;
-	// Nombre de copies LoRa demandees pour chaque entree GPS. Chaque copie est
-	// lancee apres la fin d'un burst Argos different.
+	// Number of LoRa copies requested for each GPS entry. Each copy is launched
+	// after the end of a different Argos burst.
 	static constexpr uint8_t kCopiesPerFrame = LORA_COPIES_PER_FRAME;
 	static_assert(kCopiesPerFrame > 0, "At least one LoRa copy is required");
-	// Fenetre TX LoRa presumee apres launch_tx() : dialogue I2C (~0,3-15 s si
-	// retries) + trame SF12/BW62.5 (~6,6 s d'antenne). Sert uniquement au
-	// diagnostic : si un burst Argos demarre dans cette fenetre, on le logge.
+	// Assumed LoRa TX window after launch_tx(): I2C exchange (~0.3-15 s with
+	// retries) + SF12/BW62.5 frame (~6.6 s on air). Diagnostic only: if an
+	// Argos burst starts inside this window, it is logged.
 	static constexpr unsigned int kLoraTxWindowMs = 12000;
 
 	LoraBridgeService();
@@ -88,13 +88,13 @@ protected:
 private:
 	void start_tx(const GPSLogEntry& gps);
 	void wait_for_quiet_window();
-	void launch_tx();    // demarre le dialogue I2C (wake + tx_step planifie)
-	void tx_step();      // phase ecriture (puis planifie tx_read_ack a +kPostWriteDelayMs)
-	void tx_read_ack();  // phase lecture ACK (planifiee, jamais bloquante)
+	void launch_tx();    // starts the I2C exchange (wake + scheduled tx_step)
+	void tx_step();      // write phase (then schedules tx_read_ack at +kPostWriteDelayMs)
+	void tx_read_ack();  // ACK read phase (scheduled, never blocking)
 	void finish_tx(bool delivered);
 	bool read_slave_ack(uint8_t& ack);
 
-	// Etat de la TX I2C asynchrone (non bloquante).
+	// State of the asynchronous (non-blocking) I2C TX.
 	uint8_t               m_frame[kFrameSize];
 	bool                  m_tx_pending    = false;
 	bool                  m_frame_written = false;
@@ -102,15 +102,15 @@ private:
 	uint8_t               m_last_ack      = 0;
 	Scheduler::TaskHandle m_task;
 
-	// Copies restant a lancer, copie courante incluse si m_tx_pending=true.
+	// Copies left to launch, including the current one if m_tx_pending=true.
 	uint8_t               m_copies_remaining = 0;
-	// Attente de la fin du prochain burst Argos avant chaque copie.
+	// Waiting for the end of the next Argos burst before each copy.
 	bool                  m_waiting_quiet_window = false;
 	Scheduler::TaskHandle m_fallback_task;
-	// Dernier etat observe du service Argos. Empeche le garde-fou de lancer une
-	// copie pendant un burst si son timeout expire au mauvais moment.
+	// Last observed state of the Argos service. Prevents the fallback from
+	// launching a copy during a burst if its timeout expires at the wrong time.
 	bool                  m_argos_active = false;
-	// Horodatage (timer systeme, ms) du dernier launch_tx(), pour le
-	// diagnostic de collision burst Argos / TX LoRa.
+	// Timestamp (system timer, ms) of the last launch_tx(), used to diagnose
+	// Argos burst / LoRa TX collisions.
 	uint64_t              m_launch_time_ms = 0;
 };

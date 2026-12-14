@@ -1,17 +1,17 @@
-// Test isolé buzzer piezo PASSIF — Adafruit Feather M0 (même pin que LoraReceiver_piezo).
+// Standalone PASSIVE piezo buzzer test — Adafruit Feather M0 (same pin as LoraReceiver_piezo).
 //
-// Câblage :
-//   - Signal piezo -> pin 11 (BUZZERPIN)
-//   - Autre broche piezo -> GND
-//   - Piezo passif (pas d'électronique intégrée / pas de Matek RC)
+// Wiring:
+//   - Piezo signal -> pin 11 (BUZZERPIN)
+//   - Other piezo pin -> GND
+//   - Passive piezo (no built-in electronics / not a Matek RC buzzer)
 //
-// Comportement :
-//   1) 3 bips à 4 kHz au boot
-//   2) puis boucle : bip 300 ms toutes les 1 s, fréquence cyclée
-//   3) LED 13 clignote à chaque bip (preuve que le sketch tourne)
+// Behaviour:
+//   1) 3 beeps at 4 kHz at boot
+//   2) then loop: 300 ms beep every 1 s, cycling frequency
+//   3) LED 13 blinks on each beep (proof that the sketch is running)
 //
-// Serial 9600 : affiche la fréquence en cours.
-// Envoyer un nombre (ex. 2700) + Enter pour forcer une fréquence fixe.
+// Serial 9600: prints the current frequency.
+// Send a number (e.g. 2700) + Enter to force a fixed frequency.
 
 #define BUZZERPIN 11
 #define LEDPIN    13
@@ -19,7 +19,7 @@
 static const uint16_t FREQS[] = { 2000, 2700, 3000, 3500, 4000, 4500 };
 static const uint8_t  NFREQS  = sizeof(FREQS) / sizeof(FREQS[0]);
 
-uint16_t forcedFreq = 0;  // 0 = cycle auto
+uint16_t forcedFreq = 0;  // 0 = auto cycle
 uint8_t  freqIndex  = 0;
 
 void beep(uint16_t freqHz, uint16_t durationMs) {
@@ -43,10 +43,10 @@ void setup() {
   Serial.begin(9600);
   delay(1500);
   Serial.println("=== BuzzerPassive_test ===");
-  Serial.println("Pin 11, piezo passif, tone()");
-  Serial.println("Entrer une freq (Hz) pour la fixer, 0 pour cycle auto");
+  Serial.println("Pin 11, passive piezo, tone()");
+  Serial.println("Enter a freq (Hz) to fix it, 0 for auto cycle");
 
-  // 3 bips consécutifs au démarrage (4 kHz)
+  // 3 consecutive beeps at start-up (4 kHz)
   for (int i = 0; i < 3; i++) {
     beep(4000, 250);
     delay(150);
@@ -62,10 +62,10 @@ void loop() {
     }
     if (v <= 0) {
       forcedFreq = 0;
-      Serial.println("Cycle auto");
+      Serial.println("Auto cycle");
     } else {
       forcedFreq = (uint16_t)v;
-      Serial.print("Freq fixee: ");
+      Serial.print("Fixed freq: ");
       Serial.println(forcedFreq);
     }
   }

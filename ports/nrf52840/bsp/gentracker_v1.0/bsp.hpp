@@ -26,8 +26,8 @@
 #define REED_SWITCH_ACTIVE_STATE   true
 #define SAT_PWR_EN     BSP::GPIO::GPIO_SAT_EN
 #define SAT_RESET      BSP::GPIO::GPIO_SAT_RESET
-// J5 EXT1_GPIO3 (P1.01) : réveil module LoRa Feather (prioritaire sur la LED externe).
-// Câblage : J5 EXT1_GPIO3 -> Feather pin 5, GND commun.
+// J5 EXT1_GPIO3 (P1.01): LoRa Feather wake line (takes precedence over the external LED).
+// Wiring: J5 EXT1_GPIO3 -> Feather pin 5, common GND.
 #define LORA_WAKE_PIN  BSP::GPIO::GPIO_EXT1_GPIO3
 #define EXT_I2C_BUS     BSP::I2C::I2C_0
 #define ONBOARD_I2C_BUS BSP::I2C::I2C_1

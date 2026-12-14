@@ -1,8 +1,8 @@
-// Emetteur LoRa autonome pour Adafruit Feather M0 RFM96 433 MHz.
+// Standalone LoRa transmitter for Adafruit Feather M0 RFM96 433 MHz.
 //
-// Cette variante ne necessite aucune connexion a la carte Linkit. Elle reprend
-// les parametres radio et le format de message de LoraSender, puis emet une
-// trame toutes les 10 secondes (mesurees entre les debuts d'emission).
+// This variant needs no connection to the Linkit board. It reuses the radio
+// parameters and message format of LoraSender, then transmits a frame every
+// 10 seconds (measured between transmission starts).
 
 #include <SPI.h>
 #include <RH_RF95.h>
@@ -76,7 +76,7 @@ void transmitTestMessage() {
   }
   Watchdog.enable(16000);
 
-  Serial.print(sent ? "TX OK: " : "TX ECHEC: ");
+  Serial.print(sent ? "TX OK: " : "TX FAILED: ");
   Serial.print(message);
 
   packetCount++;
@@ -100,7 +100,7 @@ void setup() {
   delay(10);
 
   if (!rf95.init()) {
-    Serial.println("ERREUR: initialisation RFM95 impossible");
+    Serial.println("ERROR: RFM95 initialisation failed");
     while (1) {
       digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
       delay(200);
@@ -109,7 +109,7 @@ void setup() {
 
   setupLoRaForMaxRange();
 
-  Serial.println("Emetteur LoRa autonome pret (periode: 10 s)");
+  Serial.println("Standalone LoRa transmitter ready (period: 10 s)");
   for (uint8_t i = 0; i < 3; i++) {
     digitalWrite(LED_BUILTIN, HIGH);
     delay(100);

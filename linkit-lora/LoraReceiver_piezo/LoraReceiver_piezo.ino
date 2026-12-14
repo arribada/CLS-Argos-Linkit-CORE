@@ -1,7 +1,7 @@
 // Feather9x_RX Optimized for Maximum Range and Reliability
 // -*- mode: C++ -*-
 // Optimized version for receiver with TFT display and buzzer
-// Corrections et optimisations pour la portée maximale et la fiabilité
+// Fixes and optimisations for maximum range and reliability
 
 #include <SPI.h>
 #include <RH_RF95.h>
@@ -16,36 +16,36 @@
 #define TFT_DC   10
 #define BUZZERPIN 11
 
-// Piezo passif : square wave ~50 % via tone(). La plupart des pastilles
-// sont les plus fortes vers 3–4 kHz ; ajuster BUZZER_FREQ_HZ si besoin.
+// Passive piezo: ~50 % square wave via tone(). Most piezo discs are
+// loudest around 3–4 kHz; adjust BUZZER_FREQ_HZ if needed.
 #define BUZZER_FREQ_HZ   4000
 #define BUZZER_BEEP_MS   250
 
-// Option de maintenance : passer à false pour diagnostiquer le bus SPI sans
-// initialiser ni rafraîchir l'écran.
+// Maintenance option: set to false to debug the SPI bus without
+// initialising or refreshing the display.
 #define TFT_ENABLED true
 
-// --- Disposition écran (ILI9341 240x320 portrait) ---
-// Trois zones étiquetées : SIGNAL (RSSI/SNR), LAST GPS FIX (position + âge du
-// fix), LAST MESSAGE (fraîcheur du lien radio + batterie TX). Priorité de
-// lisibilité : coordonnées GPS en taille 3, noir sur bandeau blanc ; le reste
-// en taille 2 ; pas de gris sur fond noir (blanc partout).
-#define Y_TITLE      0     // titre (taille 2)
-#define Y_COUNTERS   18    // "Pkt / Rej" (taille 2)
-#define Y_FREQ       36    // fréquence + config modem (taille 1)
-#define Y_RSSI       48    // RSSI (taille 2)
-#define Y_SNR        66    // SNR (taille 2)
-#define Y_BESTWORST  84    // best/worst (taille 1)
-#define Y_FIX_LABEL  96    // "LAST GPS FIX" (taille 2)
-#define Y_BAND       114   // bandeau blanc des coordonnées
-#define BAND_H       56    // hauteur du bandeau (2 lignes taille 3 + marges)
-#define Y_LAT        117   // latitude (taille 3, noir sur blanc)
-#define Y_LON        143   // longitude (taille 3, noir sur blanc)
-#define Y_FIX_AGE    172   // âge du fix + SV + type (taille 2)
-#define Y_MSG_LABEL  192   // "LAST MESSAGE" + [NEW]/[PING] (taille 2)
-#define Y_MSG_AGE    210   // temps depuis le dernier paquet + batt TX (taille 2)
-#define Y_STATUS     230   // statut (taille 2)
-// Zone symbole de tendance (à droite du bloc RSSI/SNR)
+// --- Screen layout (ILI9341 240x320 portrait) ---
+// Three labelled areas: SIGNAL (RSSI/SNR), LAST GPS FIX (position + fix age),
+// LAST MESSAGE (radio link freshness + TX battery). Readability first: GPS
+// coordinates in size 3, black on a white band; everything else in size 2;
+// no grey on black (white everywhere).
+#define Y_TITLE      0     // title (size 2)
+#define Y_COUNTERS   18    // "Pkt / Rej" (size 2)
+#define Y_FREQ       36    // frequency + modem config (size 1)
+#define Y_RSSI       48    // RSSI (size 2)
+#define Y_SNR        66    // SNR (size 2)
+#define Y_BESTWORST  84    // best/worst (size 1)
+#define Y_FIX_LABEL  96    // "LAST GPS FIX" (size 2)
+#define Y_BAND       114   // white band behind the coordinates
+#define BAND_H       56    // band height (2 lines of size 3 + margins)
+#define Y_LAT        117   // latitude (size 3, black on white)
+#define Y_LON        143   // longitude (size 3, black on white)
+#define Y_FIX_AGE    172   // fix age + SV + type (size 2)
+#define Y_MSG_LABEL  192   // "LAST MESSAGE" + [NEW]/[PING] (size 2)
+#define Y_MSG_AGE    210   // time since last packet + TX battery (size 2)
+#define Y_STATUS     230   // status (size 2)
+// Trend symbol area (right of the RSSI/SNR block)
 #define SYM_X        196
 #define SYM_Y        48
 
@@ -56,16 +56,16 @@ int lastLiveRssi = -999;
 uint32_t noSignalTimer = 0;
 uint32_t lastPacketTime = 0;
 uint32_t lastRssiCheck = 0;
-int bestValue = -999;    // Meilleur RSSI (moins négatif)
-int worstValue = -999;   // Pire RSSI (plus négatif)
+int bestValue = -999;    // Best RSSI (least negative)
+int worstValue = -999;   // Worst RSSI (most negative)
 uint16_t packetCount = 0;
-uint16_t signalDetections = 0; // Nouveau: compteur de détections de signal
+uint16_t signalDetections = 0; // New: signal detection counter
 bool firstPacket = true;
-bool signalDetected = false;   // Nouveau: flag pour signal détecté
+bool signalDetected = false;   // New: signal detected flag
 
-// --- Dernière position GPS reçue et âge du fix ---
-// Formats émetteur :
-//   #<count> N|R <lat>,<lon> SV<n> F<fix> A<age_s> <volt>   (N=nouveau fix, R=ping cache)
+// --- Last received GPS position and fix age ---
+// Transmitter formats:
+//   #<count> N|R <lat>,<lon> SV<n> F<fix> A<age_s> <volt>   (N=new fix, R=cached ping)
 //   #<count> N|R NOFIX A- <volt>
 char     lastLat[16]   = "---";
 char     lastLon[16]   = "---";
@@ -73,27 +73,27 @@ int      lastNumSV     = -1;
 int      lastFixType   = -1;
 long     fixAgeAtRx    = -1;
 float    lastVoltage   = -1.0f;
-char     lastMsgKind    = '?';     // 'N' = nouveau fix, 'R' = ping répété
+char     lastMsgKind    = '?';     // 'N' = new fix, 'R' = repeated ping
 uint32_t fixRxMillis   = 0;
 bool     haveGpsData   = false;
 uint32_t lastAgeRefresh = 0;
 
-// Variables pour le graphique RSSI en temps réel
-const int RSSI_HISTORY_SIZE = 50;  // Nombre de valeurs RSSI à garder en mémoire
-int rssiHistory[RSSI_HISTORY_SIZE]; // Historique des valeurs RSSI
-int rssiHistoryIndex = 0;          // Index actuel dans l'historique
-bool rssiHistoryInitialized = false; // Flag pour savoir si l'historique est initialisé
+// Variables for the real-time RSSI graph
+const int RSSI_HISTORY_SIZE = 50;  // Number of RSSI values kept in memory
+int rssiHistory[RSSI_HISTORY_SIZE]; // RSSI value history
+int rssiHistoryIndex = 0;          // Current index in the history
+bool rssiHistoryInitialized = false; // Whether the history has been initialised
 uint32_t lastGraphUpdate = 0;
 uint32_t lastLiveRssiDraw = 0;
 
-bool tftRefreshEnabled = TFT_ENABLED;  // false pendant un bip ou si TFT désactivé
+bool tftRefreshEnabled = TFT_ENABLED;  // false during a beep or if the TFT is disabled
 
-const uint32_t RSSI_CHECK_MS   = 250;  // lecture RSSI LoRa
-const uint32_t LIVE_RSSI_MS    = 250;  // texte "RSSI Live"
-const uint32_t GRAPH_UPDATE_MS = 400;  // graphe barres
+const uint32_t RSSI_CHECK_MS   = 250;  // LoRa RSSI read
+const uint32_t LIVE_RSSI_MS    = 250;  // "RSSI Live" text
+const uint32_t GRAPH_UPDATE_MS = 400;  // bar graph
 
-// Les mises à jour TFT sont mises en file puis traitées une par une. Cela
-// évite qu'un rafraîchissement complet monopolise le bus SPI pendant la RX.
+// TFT updates are queued and processed one at a time. This prevents a full
+// refresh from hogging the SPI bus during RX.
 bool headerDirty = false;
 bool rssiDirty = false;
 bool gpsDirty = false;
@@ -104,12 +104,12 @@ bool symbolDirty = false;
 bool liveRssiDirty = false;
 int pendingRssi = -999;
 int pendingSnr = 0;
-int pendingSymbol = 0; // -1: baisse, 0: stable, 1: hausse
+int pendingSymbol = 0; // -1: falling, 0: stable, 1: rising
 uint8_t rssiDrawPhase = 0;
 char pendingStatus[24] = "";
 uint16_t pendingStatusColor = ILI9341_WHITE;
 
-// Le graphe est dessiné colonne par colonne, avec un instantané cohérent.
+// The graph is drawn column by column, from a consistent snapshot.
 bool graphRequested = false;
 bool graphDrawing = false;
 int graphDrawIndex = 0;
@@ -117,16 +117,16 @@ int graphSnapshot[RSSI_HISTORY_SIZE];
 int graphMinRssi = -120;
 int graphMaxRssi = -20;
 
-// Le bip est également non bloquant : la radio continue d'être interrogée.
+// The beep is non-blocking too: the radio keeps being polled.
 bool buzzerActive = false;
 uint32_t buzzerStopAt = 0;
 
-// --- Diagnostic réception (à retirer une fois la cause confirmée) ---
-// rxGood = paquets reçus avec CRC valide (livrés par rf95.available()).
-// rxBad  = paquets reçus mais REJETÉS (CRC invalide / FIFO corrompu).
-// Si rxBad grimpe à chaque "passage" visible sur le graphe alors que rxGood
-// reste à 0, c'est bien une corruption de la lecture FIFO (contention SPI TFT)
-// ou un désaccord de config modem, et non un problème de portée.
+// --- Reception diagnostics (to be removed once the cause is confirmed) ---
+// rxGood = packets received with a valid CRC (delivered by rf95.available()).
+// rxBad  = packets received but REJECTED (invalid CRC / corrupted FIFO).
+// If rxBad rises on each "pass" visible on the graph while rxGood stays at 0,
+// it is a FIFO read corruption (TFT SPI contention) or a modem config
+// mismatch, not a range problem.
 uint16_t lastRxGood = 0;
 uint16_t lastRxBad  = 0;
 uint32_t lastRxStatsPrint = 0;
@@ -138,34 +138,34 @@ Adafruit_ILI9341 tft = Adafruit_ILI9341(TFT_CS, TFT_DC);
 #define RFM95_INT 3
 #define RFM95_RST 4
 
-// Même fréquence que l'émetteur
+// Same frequency as the transmitter
 #define RF95_FREQ 434.0
 
 // Singleton instance of the radio driver
 RH_RF95 rf95(RFM95_CS, RFM95_INT);
 
-// Configuration identique à l'émetteur pour portée maximale
+// Same configuration as the transmitter, for maximum range
 void setupLoRaForMaxRange() {
-  // D'abord définir la fréquence
+  // Set the frequency first
   rf95.setFrequency(RF95_FREQ);
   
-  // Configuration individuelle des paramètres pour portée maximale
+  // Set each parameter individually for maximum range
   rf95.setSignalBandwidth(62500);    // 62.5 kHz
-  rf95.setCodingRate4(8);            // 4/8 pour robustesse max
-  rf95.setSpreadingFactor(12);       // SF12 pour portée max
-  rf95.setTxPower(20, false);        // Au cas où on a besoin d'émettre
+  rf95.setCodingRate4(8);            // 4/8 for maximum robustness
+  rf95.setSpreadingFactor(12);       // SF12 for maximum range
+  rf95.setTxPower(20, false);        // In case we need to transmit
   
-  // Alternative: utiliser configuration prédéfinie proche
-  // rf95.setModemConfig(RH_RF95::Bw125Cr48Sf4096); // Configuration longue portée disponible
+  // Alternative: use a close predefined configuration
+  // rf95.setModemConfig(RH_RF95::Bw125Cr48Sf4096); // Available long-range configuration
   
-  Serial.println("LoRa RX configuré pour portée maximale (même config que TX)");
+  Serial.println("LoRa RX configured for maximum range (same config as TX)");
   Serial.println("- SF12 (4096 chips/symbol)");
   Serial.println("- BW 62.5 kHz");
   Serial.println("- CR 4/8");
 }
 
-// Piezo passif : tone() sur BUZZERPIN. TFT figé le temps du bip pour ne pas
-// charger le bus SPI pendant que la radio reste prioritaire.
+// Passive piezo: tone() on BUZZERPIN. The TFT is frozen during the beep so
+// as not to load the SPI bus while the radio keeps priority.
 void buzzerPrepare() {
   digitalWrite(RFM95_CS, HIGH);
   digitalWrite(TFT_CS, HIGH);
@@ -209,18 +209,18 @@ void setup() {
   delay(1000);
   Serial.println("=== LoRa Receiver Optimized v2.0 ===");
 
-  // Désélectionner fermement les deux périphériques avant toute activité SPI.
+  // Firmly deselect both peripherals before any SPI activity.
   pinMode(TFT_CS, OUTPUT);
   digitalWrite(TFT_CS, HIGH);
   pinMode(RFM95_CS, OUTPUT);
   digitalWrite(RFM95_CS, HIGH);
 
-  // Piezo passif au silence (pas de square wave).
+  // Passive piezo silent (no square wave).
   buzzerPrepare();
   digitalWrite(BUZZERPIN, LOW);
 
   if (TFT_ENABLED) {
-    // Initialise l'écran TFT
+    // Initialise the TFT display
     tft.begin();
     tft.fillScreen(ILI9341_BLACK);
     tft.setTextColor(ILI9341_WHITE);
@@ -231,15 +231,15 @@ void setup() {
     tft.println("Searching...");
   }
 
-  // Initialise le détecteur de piques
+  // Initialise the peak detector
   peakDetection.begin(48, 1, 0.6);
   
-  // Initialise l'historique RSSI pour le graphique
+  // Initialise the RSSI history for the graph
   for (int i = 0; i < RSSI_HISTORY_SIZE; i++) {
-    rssiHistory[i] = 0; // Valeur neutre pour indiquer "pas de données"
+    rssiHistory[i] = 0; // Neutral value meaning "no data"
   }
 
-  // Initialise le module LoRa - UNE SEULE FOIS
+  // Initialise the LoRa module - ONCE ONLY
   pinMode(RFM95_RST, OUTPUT);
   digitalWrite(RFM95_RST, HIGH);
   digitalWrite(RFM95_CS, HIGH);
@@ -251,7 +251,7 @@ void setup() {
   delay(10);
   
   if (!rf95.init()) {
-    Serial.println("Erreur: Échec initialisation LoRa");
+    Serial.println("Error: LoRa initialisation failed");
     if (TFT_ENABLED) {
       tft.fillScreen(ILI9341_RED);
       tft.setCursor(0, 100);
@@ -261,20 +261,20 @@ void setup() {
     while (1);
   }
 
-  // Configuration optimisée UNIQUE
+  // SINGLE optimised configuration
   setupLoRaForMaxRange();
 
-  // NOTE : ne PAS utiliser SPI.usingInterrupt(pin) ici. Selon la version du
-  // core SAMD, il masque (1 << pin) au lieu de (1 << ligne_EIC) : pin 3 =
-  // PA09 = EXTINT[9], l'appel masquait la ligne 3 -> aucune protection.
-  // La protection anti-contention SPI TFT/radio est faite au niveau NVIC
-  // dans serviceDisplay() et checkRSSIContinuous() (voir ces fonctions).
+  // NOTE: do NOT use SPI.usingInterrupt(pin) here. Depending on the SAMD core
+  // version, it masks (1 << pin) instead of (1 << EIC_line): pin 3 =
+  // PA09 = EXTINT[9], so the call masked line 3 -> no protection at all.
+  // TFT/radio SPI contention protection is done at NVIC level in
+  // serviceDisplay() and checkRSSIContinuous() (see those functions).
   
-  Serial.println("Récepteur prêt - En attente de signaux...");
+  Serial.println("Receiver ready - waiting for signals...");
   
   if (TFT_ENABLED) {
-    // Écran d'accueil : toutes les zones étiquetées sont dessinées d'emblée
-    // (position et message affichent "---" tant que rien n'est reçu).
+    // Home screen: all labelled areas are drawn up front
+    // (position and message show "---" until something is received).
     tft.fillScreen(ILI9341_BLACK);
     displayHeader();
     displayGpsInfo();
@@ -282,7 +282,7 @@ void setup() {
     displayStatus("SEARCHING...", ILI9341_YELLOW);
   }
 
-  // Bips de démarrage après init TFT + LoRa (même contexte que en réception)
+  // Start-up beeps after TFT + LoRa init (same context as during reception)
   for (int i = 0; i < 3; i++) {
     startBuzzer(BUZZER_BEEP_MS);
     delay(BUZZER_BEEP_MS);
@@ -307,7 +307,7 @@ void updateLiveRssiDisplay(int rssi) {
   tft.print(" dBm");
 }
 
-// Nouvelle fonction: surveille le RSSI en continu pour détecter même les signaux partiels
+// New function: monitors RSSI continuously to detect even partial signals
 void checkRSSIContinuous() {
   uint32_t currentTime = millis();
   
@@ -318,8 +318,8 @@ void checkRSSIContinuous() {
   if (rf95.available()) {
     currentRSSI = (lastLiveRssi > -999) ? lastLiveRssi : rf95.lastRssi();
   } else {
-    // Lecture registre protégée : si l'ISR RxDone (qui utilise aussi le SPI)
-    // tombait au milieu de cette lecture, les deux transferts se corrompraient.
+    // Protected register read: if the RxDone ISR (which also uses SPI) fired
+    // in the middle of this read, both transfers would be corrupted.
     NVIC_DisableIRQ(EIC_IRQn);
     uint8_t rssiReg = rf95.spiRead(0x1B);
     NVIC_EnableIRQ(EIC_IRQn);
@@ -335,14 +335,14 @@ void checkRSSIContinuous() {
     if (!signalDetected) {
       signalDetected = true;
       signalDetections++;
-      Serial.print("Signal détecté! RSSI: ");
+      Serial.print("Signal detected! RSSI: ");
       Serial.print(currentRSSI);
-      Serial.println(" dBm (message peut-être incomplet)");
+      Serial.println(" dBm (message may be incomplete)");
       startBuzzer(BUZZER_BEEP_MS);
     }
   } else if (signalDetected) {
     signalDetected = false;
-    Serial.println("Signal perdu");
+    Serial.println("Signal lost");
   }
 
   if (currentTime - lastLiveRssiDraw >= LIVE_RSSI_MS) {
@@ -357,25 +357,25 @@ void checkRSSIContinuous() {
   }
 }
 
-// Diagnostic : surveille les compteurs CRC de RadioHead (Serial + compteur
-// "Rejets" sur le TFT via headerDirty). Affiche dès qu'une erreur CRC survient
-// (paquet vu mais rejeté), et un état périodique toutes les 5 s.
+// Diagnostics: monitors RadioHead CRC counters (Serial + "Rej" counter on
+// the TFT via headerDirty). Prints as soon as a CRC error occurs (packet seen
+// but rejected), plus a periodic status every 5 s.
 void checkRxStats() {
   uint16_t good = rf95.rxGood();
   uint16_t bad  = rf95.rxBad();
 
   if (bad != lastRxBad) {
-    Serial.print(">>> CRC ERROR (paquet recu mais rejete). rxBad=");
+    Serial.print(">>> CRC ERROR (packet received but rejected). rxBad=");
     Serial.print(bad);
     Serial.print(" rxGood=");
     Serial.print(good);
     Serial.print(" RSSI(pkt)=");
     Serial.println(rf95.lastRssi());
     lastRxBad = bad;
-    headerDirty = true;  // rafraîchir le compteur "Rejets" sur le TFT
+    headerDirty = true;  // refresh the "Rej" counter on the TFT
   }
   if (good != lastRxGood) {
-    Serial.print(">>> CRC OK (paquet livre). rxGood=");
+    Serial.print(">>> CRC OK (packet delivered). rxGood=");
     Serial.print(good);
     Serial.print(" rxBad=");
     Serial.println(bad);
@@ -397,7 +397,7 @@ void checkRxStats() {
 void loop() {
   serviceBuzzer();
 
-  // Priorité absolue : réception LoRa avant tout SPI (TFT ou stats)
+  // Top priority: LoRa reception before any SPI (TFT or stats)
   if (rf95.available()) { 
     uint8_t buf[RH_RF95_MAX_MESSAGE_LEN];
     uint8_t len = sizeof(buf);
@@ -411,7 +411,7 @@ void loop() {
       int rssiValue = rf95.lastRssi();
       int snrValue = rf95.lastSNR();
 
-      // Le bip démarre ici, mais sa fin est gérée sans delay().
+      // The beep starts here, but its end is handled without delay().
       {
         double data = (double)rssiValue / 100.0 + 1.5;
         peakDetection.add(data);
@@ -421,7 +421,7 @@ void loop() {
       updateRSSIStats(rssiValue);
       addRSSIToHistory(rssiValue);
       
-      Serial.print("RX COMPLET #"); Serial.print(packetCount);
+      Serial.print("RX COMPLETE #"); Serial.print(packetCount);
       Serial.print(": "); Serial.print((char*)buf);
       Serial.print(" RSSI: "); Serial.print(rssiValue);
       Serial.print("dBm, SNR: "); Serial.print(snrValue); Serial.println("dB");
@@ -452,35 +452,35 @@ void loop() {
       lastLiveRssi = rssiValue;
       lastValue = rssiValue;
     } else {
-      Serial.println("WARN: recv() echoue alors que available()==true");
+      Serial.println("WARN: recv() failed while available()==true");
     }
   } else {
-    // Pas de message complet - mais on continue la surveillance RSSI
+    // No complete message - but keep monitoring RSSI
     uint32_t currentTime = millis();
     
-    // Timeout plus raisonnable : 30 secondes au lieu de compter jusqu'à 1M
+    // More sensible timeout: 30 seconds instead of counting to 1M
     if (currentTime - noSignalTimer > 30000) {
-      if (!signalDetected) { // Seulement si aucun signal détecté
+      if (!signalDetected) { // Only if no signal detected
         queueStatus("NO SIGNAL", ILI9341_RED);
-        Serial.println("Timeout: Aucun signal depuis 30 secondes");
+        Serial.println("Timeout: no signal for 30 seconds");
       }
-      noSignalTimer = currentTime; // Reset pour éviter spam
+      noSignalTimer = currentTime; // Reset to avoid spamming
     }
   }
 
   checkRxStats();
 
-  // Surveillance RSSI / graphe (SPI réduit)
+  // RSSI / graph monitoring (reduced SPI)
   checkRSSIContinuous();
 
-  // Rafraîchir une fois par seconde l'âge du fix et celui du dernier message
+  // Refresh the fix age and last message age once per second
   if (millis() - lastAgeRefresh >= 1000) {
     lastAgeRefresh = millis();
     if (haveGpsData) gpsAgeDirty = true;
     msgAgeDirty = true;
   }
 
-  // Une seule petite tranche TFT par tour, uniquement si aucun paquet n'attend.
+  // A single small TFT slice per pass, only if no packet is waiting.
   serviceDisplay();
 }
 
@@ -491,16 +491,16 @@ void displayPacketCount() {
   tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
   tft.print("Pkt:");
   tft.print(packetCount);
-  // rxBad() lit un simple compteur RAM de RadioHead (pas d'accès SPI) :
-  // paquets vus par la radio mais rejetés (CRC invalide / FIFO corrompue).
+  // rxBad() reads a plain RadioHead RAM counter (no SPI access):
+  // packets seen by the radio but rejected (invalid CRC / corrupted FIFO).
   uint16_t bad = rf95.rxBad();
   tft.setTextColor((bad > 0) ? ILI9341_RED : ILI9341_WHITE, ILI9341_BLACK);
   tft.print(" Rej:");
   tft.print(bad);
 }
 
-// Découpe la zone RSSI en trois tranches afin de rendre la main entre elles.
-// Les fills s'arrêtent à SYM_X pour ne pas effacer le symbole de tendance.
+// Splits the RSSI area into three slices so control is yielded between them.
+// Fills stop at SYM_X so the trend symbol is not erased.
 bool displayRSSIStep(int rssi, int snr) {
   tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
 
@@ -534,15 +534,14 @@ bool displayRSSIStep(int rssi, int snr) {
   return rssiDrawPhase >= 3;
 }
 
-// Ordonnanceur coopératif TFT : au maximum une zone (ou colonne) par tour.
+// Cooperative TFT scheduler: at most one area (or column) per pass.
 //
-// Anti-contention SPI : RadioHead lit la FIFO radio DANS l'interruption DIO0
-// (RxDone), sur le même bus SPI que le TFT. Si cette ISR tombe au milieu d'un
-// dessin TFT, les deux transferts se corrompent (paquet rejeté, rxBad++).
-// On masque donc l'EIC (NVIC) pendant chaque tranche de dessin : le front
-// DIO0 reste latché (INTFLAG + NVIC pending) et l'ISR s'exécute dès le
-// démasquage, avec au pire ~25 ms de retard (la FIFO radio conserve le
-// paquet). Aucune trame n'est perdue.
+// SPI anti-contention: RadioHead reads the radio FIFO INSIDE the DIO0
+// interrupt (RxDone), on the same SPI bus as the TFT. If that ISR fires in the
+// middle of a TFT draw, both transfers get corrupted (packet rejected, rxBad++).
+// So the EIC is masked (NVIC) during each drawing slice: the DIO0 edge stays
+// latched (INTFLAG + NVIC pending) and the ISR runs as soon as it is unmasked,
+// at worst ~25 ms late (the radio FIFO keeps the packet). No frame is lost.
 void serviceDisplay() {
   if (!TFT_ENABLED || !tftRefreshEnabled || rf95.available()) return;
   digitalWrite(RFM95_CS, HIGH);
@@ -608,11 +607,11 @@ void displayHeader() {
   tft.print(" MHz  SF12/BW62.5/CR4:8");
 }
 
-// Analyse un message reçu et met à jour la dernière position / l'âge du fix.
-// Tolérant à l'ordre des champs : on identifie chaque token par sa forme.
-//   - token contenant ',' -> "lat,lon"
-//   - token "SV<n>"        -> nombre de satellites
-//   - token "A<n>" / "A-"  -> âge du fix en secondes (ou inconnu)
+// Parses a received message and updates the last position / fix age.
+// Tolerant to field order: each token is identified by its shape.
+//   - token containing ',' -> "lat,lon"
+//   - token "SV<n>"         -> number of satellites
+//   - token "A<n>" / "A-"   -> fix age in seconds (or unknown)
 void parseGpsMessage(const char* msg) {
   char tmp[RH_RF95_MAX_MESSAGE_LEN];
   strncpy(tmp, msg, sizeof(tmp) - 1);
@@ -629,7 +628,7 @@ void parseGpsMessage(const char* msg) {
   char* tok = strtok(tmp, " \r\n");
   while (tok != NULL) {
     if (tok[0] == '#') {
-      // numéro de paquet : ignoré ici
+      // packet number: ignored here
     } else if (tok[0] == 'N' && tok[1] == '\0') {
       kind = 'N';
     } else if (tok[0] == 'R' && tok[1] == '\0') {
@@ -652,7 +651,7 @@ void parseGpsMessage(const char* msg) {
       } else if (tok[0] == 'A' && (tok[1] == '-' || isdigit((unsigned char)tok[1]))) {
         age = (tok[1] == '-') ? -1 : atol(tok + 1);
       } else {
-        // Dernier token numérique décimal = tension batterie émetteur
+        // Last decimal numeric token = transmitter battery voltage
         char* endp = NULL;
         float v = strtof(tok, &endp);
         if (endp != tok && (*endp == '\0' || *endp == 'f')) {
@@ -678,7 +677,7 @@ void parseGpsMessage(const char* msg) {
   }
 }
 
-// Affiche un nombre de secondes sous forme lisible : "12s", "3m05s", "1h02m".
+// Prints a number of seconds in readable form: "12s", "3m05s", "1h02m".
 void printDuration(long totalSec) {
   if (totalSec < 0) {
     tft.print("unknown");
@@ -698,7 +697,7 @@ void printDuration(long totalSec) {
   tft.print(buf);
 }
 
-// Ligne "âge du fix" (zone LAST GPS FIX), rafraîchie une fois par seconde.
+// "Fix age" line (LAST GPS FIX area), refreshed once per second.
 void displayGpsAge() {
   if (!tftRefreshEnabled || !haveGpsData) return;
 
@@ -720,8 +719,8 @@ void displayGpsAge() {
   //if (lastFixType >= 0) { tft.print(" "); tft.print(lastFixType); tft.print("D"); }
 }
 
-// Zone LAST GPS FIX : étiquette + coordonnées (info prioritaire : taille 3,
-// noir sur bandeau blanc) + âge du fix.
+// LAST GPS FIX area: label + coordinates (key information: size 3,
+// black on a white band) + fix age.
 void displayGpsInfo() {
   if (!tftRefreshEnabled) return;
   tft.fillRect(0, Y_FIX_LABEL, tft.width(), Y_MSG_LABEL - Y_FIX_LABEL,
@@ -751,10 +750,10 @@ void displayGpsInfo() {
   displayGpsAge();
 }
 
-// Zone DERNIER MESSAGE LORA : étiquette + type ([NEW]/[PING]) + temps écoulé
-// depuis le dernier paquet + tension batterie émetteur. Rafraîchie chaque
-// seconde : au-delà de 11 min sans paquet (ping attendu toutes les 10 min),
-// le temps passe en rouge = lien radio perdu.
+// LAST LORA MESSAGE area: label + type ([NEW]/[PING]) + time elapsed since
+// the last packet + transmitter battery voltage. Refreshed every second:
+// beyond 11 min without a packet (ping expected every 10 min), the time
+// turns red = radio link lost.
 void displayMsgAge() {
   if (!tftRefreshEnabled) return;
 
@@ -809,26 +808,26 @@ void clearSymbol() {
 }
 
 void circle() {
-  // Indicateur signal stable - signe égal
+  // Stable signal indicator - equals sign
   clearSymbol();
   tft.fillRect(SYM_X + 4, SYM_Y + 8, 32, 8, ILI9341_WHITE);
   tft.fillRect(SYM_X + 4, SYM_Y + 24, 32, 8, ILI9341_WHITE);
 }
 
 void up() {
-  // Plus - signal s'améliore
+  // Plus - signal improving
   clearSymbol();
   tft.fillRect(SYM_X + 16, SYM_Y + 4, 8, 32, ILI9341_GREEN);
   tft.fillRect(SYM_X + 4, SYM_Y + 16, 32, 8, ILI9341_GREEN);
 }
 
 void down() {
-  // Moins - signal se dégrade  
+  // Minus - signal degrading
   clearSymbol();
   tft.fillRect(SYM_X + 4, SYM_Y + 16, 32, 8, ILI9341_RED);
 }
 
-// Fonction pour ajouter une nouvelle valeur RSSI à l'historique
+// Adds a new RSSI value to the history
 void addRSSIToHistory(int rssi) {
   rssiHistory[rssiHistoryIndex] = rssi;
   rssiHistoryIndex = (rssiHistoryIndex + 1) % RSSI_HISTORY_SIZE;
@@ -838,7 +837,7 @@ void addRSSIToHistory(int rssi) {
   }
 }
 
-// Dessine une seule colonne du graphe par appel.
+// Draws a single graph column per call.
 void drawRSSIGraph() {
   if (!tftRefreshEnabled) return;
 

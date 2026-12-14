@@ -104,8 +104,8 @@ void LoraBridgeService::notify_peer_event(ServiceEvent& event) {
 	} else if (m_waiting_quiet_window &&
 	           event.event_source == ServiceIdentifier::ARGOS_TX &&
 	           event.event_type   == ServiceEventType::SERVICE_INACTIVE) {
-		// Fin d'un burst Argos : fenetre calme de ~55 s devant nous, la TX LoRa
-		// (~6 s a SF12) ne peut plus etre aveuglee par le PA Argos.
+		// End of an Argos burst: a ~55 s quiet window lies ahead, so the LoRa TX
+		// (~6 s on air at SF12) can no longer be blinded by the Argos PA.
 		unsigned int copy = kCopiesPerFrame - m_copies_remaining + 1;
 		DEBUG_INFO("LoraBridge: Argos TX window closed, launching copy %u/%u now",
 		           copy, (unsigned int)kCopiesPerFrame);
@@ -115,9 +115,9 @@ void LoraBridgeService::notify_peer_event(ServiceEvent& event) {
 	} else if (event.event_source == ServiceIdentifier::ARGOS_TX &&
 	           event.event_type   == ServiceEventType::SERVICE_ACTIVE &&
 	           m_launch_time_ms != 0) {
-		// Diagnostic : un burst Argos qui demarre pendant la fenetre TX LoRa
-		// presumee signifie que la synchronisation n'a pas suffi (burst
-		// rapproche, time-sync, etc.) -> trame LoRa probablement corrompue.
+		// Diagnostic: an Argos burst starting inside the assumed LoRa TX window
+		// means the synchronisation was not enough (closely spaced bursts,
+		// time sync, etc.) -> the LoRa frame is probably corrupted.
 		uint64_t since_launch = service_current_timer() - m_launch_time_ms;
 		if (since_launch < kLoraTxWindowMs)
 			DEBUG_WARN("LoraBridge: Argos burst started %lu ms after LoRa launch, "
@@ -146,12 +146,12 @@ void LoraBridgeService::start_tx(const GPSLogEntry& gps) {
 	f.lat      = deg_to_e7(gps.info.lat);
 	f.lon      = deg_to_e7(gps.info.lon);
 
-	// Epoch UTC (s). 0 = temps inconnu cote Linkit -> la Feather signalera un
-	// age "inconnu" (A-) plutot qu'un age errone.
-	//  - fix valide  : epoch du fix (sert aussi d'horodatage de la position).
-	//  - pas de fix  : heure courante du RTC Linkit. Le Feather s'en sert comme
-	//    horloge fiable pour calculer l'age du fix en cache (son propre compteur
-	//    de veille millis() etant trop imprecis a travers le deep sleep).
+	// UTC epoch (s). 0 = time unknown on the Linkit side -> the Feather reports
+	// an "unknown" age (A-) rather than a wrong one.
+	//  - valid fix : epoch of the fix (also used as the position timestamp).
+	//  - no fix    : current Linkit RTC time. The Feather uses it as a reliable
+	//    clock to compute the age of its cached fix (its own millis() counter
+	//    is too inaccurate across deep sleep).
 	uint32_t epoch = 0;
 	if (gps.info.valid && gps.info.year >= 2015) {
 		std::time_t t = convert_epochtime(gps.info.year, gps.info.month, gps.info.day,
@@ -178,7 +178,7 @@ void LoraBridgeService::start_tx(const GPSLogEntry& gps) {
 	           (unsigned int)f.numSV, (unsigned int)f.fixType,
 	           (unsigned int)f.checksum);
 
-	// Si une TX precedente est encore en cours, l'annuler proprement.
+	// If a previous TX is still in progress, cancel it cleanly.
 	if (m_tx_pending) {
 		system_scheduler->cancel_task(m_task);
 		m_tx_pending = false;
@@ -192,11 +192,11 @@ void LoraBridgeService::start_tx(const GPSLogEntry& gps) {
 	std::memcpy(m_frame, &f, kFrameSize);
 	m_copies_remaining = kCopiesPerFrame;
 
-	// Ne pas envoyer tout de suite : chaque copie attend la fin d'un burst Argos
-	// different pour partir dans la fenetre calme qui suit.
-	// Le wake GPIO n'est asserte qu'au lancement (launch_tx) : la Feather
-	// reste en deep sleep pendant l'attente. L'age du fix transmis reste exact
-	// (calcule cote Feather a partir de gpsEpoch).
+	// Do not send right away: each copy waits for the end of a different Argos
+	// burst and goes out in the quiet window that follows.
+	// The wake GPIO is only asserted at launch (launch_tx): the Feather stays
+	// in deep sleep while waiting. The transmitted fix age remains exact
+	// (computed on the Feather from gpsEpoch).
 	wait_for_quiet_window();
 }
 
@@ -227,8 +227,8 @@ void LoraBridgeService::wait_for_quiet_window() {
 	}, "LoraBridgeArgosTimeout", Scheduler::DEFAULT_PRIORITY, kArgosQuietTimeoutMs);
 }
 
-// Demarre le dialogue I2C proprement dit (appele en fin de burst Argos, ou par
-// le garde-fou si Argos est silencieux).
+// Starts the actual I2C exchange (called at the end of an Argos burst, or by
+// the fallback timer if Argos stays silent).
 void LoraBridgeService::launch_tx() {
 	if (m_copies_remaining == 0 || m_tx_pending)
 		return;
@@ -239,27 +239,27 @@ void LoraBridgeService::launch_tx() {
 	m_last_ack      = 0;
 	m_launch_time_ms = service_current_timer();
 
-	// 2.3 : reveil GPIO juste avant l'envoi (et plus pendant toute l'acquisition GPS).
+	// 2.3: GPIO wake just before sending (no longer during the whole GPS acquisition).
 	lora_wake_assert();
 
-	// 2.2 : premiere tentative differee, non bloquante -> le scheduler (donc Argos)
-	// n'est plus gele pendant le dialogue I2C/LoRa.
+	// 2.2: deferred, non-blocking first attempt -> the scheduler (hence Argos)
+	// is no longer frozen during the I2C/LoRa exchange.
 	m_task = system_scheduler->post_task_prio([this]() { this->tx_step(); },
 	                                          "LoraBridgeTxStep",
 	                                          Scheduler::DEFAULT_PRIORITY,
 	                                          kFirstStepDelayMs);
 }
 
-// Phase ecriture : ecrit la trame (transaction I2C breve, non bloquante au sens
-// scheduler) puis planifie la lecture d'ACK a +kPostWriteDelayMs. AUCUN
-// PMU::delay_ms : le delai post-write est porte par le Scheduler, donc les autres
-// taches (Argos, etc.) tournent pendant ce temps.
+// Write phase: writes the frame (short I2C transaction, non-blocking from the
+// scheduler's point of view) then schedules the ACK read at +kPostWriteDelayMs.
+// NO PMU::delay_ms: the post-write delay is handled by the Scheduler, so other
+// tasks (Argos, etc.) keep running meanwhile.
 void LoraBridgeService::tx_step() {
 	if (!m_tx_pending)
 		return;
 
-	// (Re)ecrire la trame si pas encore ecrite, ou tant que l'esclave n'a pas
-	// confirme la mise en cache (ACK < 0x02).
+	// (Re)write the frame if not written yet, or as long as the slave has not
+	// confirmed it is cached (ACK < 0x02).
 	if (!m_frame_written || m_last_ack < kAckFixCached) {
 		try {
 			NrfI2C::write(kI2cBus, kSlaveAddress, m_frame, kFrameSize, false);
@@ -271,14 +271,14 @@ void LoraBridgeService::tx_step() {
 		}
 	}
 
-	// Lecture de l'ACK differee (laisse a la Feather le temps de traiter la trame).
+	// Deferred ACK read (gives the Feather time to process the frame).
 	m_task = system_scheduler->post_task_prio([this]() { this->tx_read_ack(); },
 	                                          "LoraBridgeTxAck",
 	                                          Scheduler::DEFAULT_PRIORITY,
 	                                          kPostWriteDelayMs);
 }
 
-// Phase lecture : relit l'ACK et decide. Succes sur 0x02 (fix en cache Feather).
+// Read phase: reads back the ACK and decides. Success on 0x02 (fix cached on the Feather).
 void LoraBridgeService::tx_read_ack() {
 	if (!m_tx_pending)
 		return;
@@ -308,7 +308,7 @@ void LoraBridgeService::tx_read_ack() {
 	           (unsigned int)m_last_ack, (unsigned int)kAckFixCached,
 	           m_attempt, (unsigned int)kMaxTxAttempts);
 
-	// Re-planifier la prochaine tentative sans bloquer le scheduler.
+	// Schedule the next attempt without blocking the scheduler.
 	m_task = system_scheduler->post_task_prio([this]() { this->tx_step(); },
 	                                          "LoraBridgeTxStep",
 	                                          Scheduler::DEFAULT_PRIORITY,
